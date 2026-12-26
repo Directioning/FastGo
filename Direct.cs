@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -29,14 +29,14 @@ public partial class Job {
  }
  static readonly object bandwidth=new object();
  static long intervalStart,consumed;
- static int GlobalAllowance(int wanted){
+ static int GlobalAllowance(int wanted,ref Grant ticket,ref int delay){
   int limit=GlobalKB;if(limit>0)limit=Math.Max(1,limit-ReservedKB);
   if(limit<=0)return wanted;
   lock(bandwidth){
    long now=Stopwatch.GetTimestamp();
-   if(intervalStart==0||now-intervalStart>=Stopwatch.Frequency/10){intervalStart=now;consumed=0;}
+   if(intervalStart==0||now-intervalStart>=Stopwatch.Frequency/10){intervalStart=NextWindow(intervalStart,now);consumed=0;}
    int n=(int)Math.Min(wanted,limit*1024L/10-consumed);
-   if(n<=0)return 0;consumed+=n;return n;
+   if(n<=0){delay=WaitMs(intervalStart,now);return 0;}ticket.Global=intervalStart;consumed+=n;return n;
   }
  }
  // Only track unfilled intervals. Splits and writes use the same lock.
@@ -98,21 +98,30 @@ public partial class Job {
   }
   long drawAt;
   void PublishGaps(){
-   j.gaps=todo.Where(x=>x.At<x.End).SelectMany(x=>new[]{x.At,x.End}).ToArray();
+   int size=0;
+   foreach(var part in todo)if(part.At<part.End)size+=2;
+   var gaps=new long[size];int i=0;
+   foreach(var part in todo)if(part.At<part.End){gaps[i++]=part.At;gaps[i++]=part.End;}
+   j.gaps=gaps;
    drawAt=elapsed.ElapsedMilliseconds;
   }
+  bool saving;
   void Snapshot(){
-   PublishGaps();
-   output.Flush(true);
-   if(!j.canResume)return;
-   var remaining=todo.Where(x=>x.At<x.End).OrderBy(x=>x.At).ToArray();
+   long[] remaining;
+   lock(gate){
+    PublishGaps();
+    output.Flush(true);
+    if(!j.canResume)return;
+    remaining=j.gaps;
+   }
+   // Immutable ordered ranges describe only data already flushed to disk.
    using(var w=new BinaryWriter(File.Create(map+".new"))){
-    w.Write("FG2");w.Write(validator+"|"+j.expected);w.Write(j.total);w.Write(remaining.Length);
-    foreach(var x in remaining){w.Write(x.At);w.Write(x.End);}
+    w.Write("FG2");w.Write(validator+"|"+j.expected);w.Write(j.total);w.Write(remaining.Length/2);
+    foreach(long offset in remaining)w.Write(offset);
     w.Flush();((FileStream)w.BaseStream).Flush(true);
    }
    if(File.Exists(map))File.Replace(map+".new",map,null);else File.Move(map+".new",map);
-   lastSave=elapsed.ElapsedMilliseconds;
+
   }
   void Adapt(){
    long now=elapsed.ElapsedMilliseconds;
@@ -133,13 +142,19 @@ public partial class Job {
   }
   SpanPart Pick(){
    if(active>=ceiling)return null;
-   var x=todo.Where(t=>!t.Busy&&t.At<t.End).OrderByDescending(t=>t.End-t.At).FirstOrDefault();
+   SpanPart x=null,donor=null;
+   foreach(var t in todo){
+    long length=t.End-t.At;
+    if(length<=0)continue;
+    if(t.Busy){
+     if(donor==null||length>donor.End-donor.At)donor=t;
+    }else if(x==null||length>x.End-x.At)x=t;
+   }
    if(x==null){
-    var donor=todo.Where(t=>t.Busy).OrderByDescending(t=>t.End-t.At).FirstOrDefault();
     // Avoid re-requesting small tails and over-splitting before workers have started.
     if(donor==null||elapsed.ElapsedMilliseconds<100||donor.End-donor.At<384*1024||todo.Count>=1024)return null;
     long cut=donor.At+(donor.End-donor.At)/2;
-    x=new SpanPart(cut,donor.End);donor.End=cut;todo.Add(x);
+    x=new SpanPart(cut,donor.End);donor.End=cut;todo.Insert(todo.IndexOf(donor)+1,x); // keep FG2 ranges ordered
    }
    x.Busy=true;j.liveThreads=++active;return x;
   }
@@ -173,15 +188,20 @@ public partial class Job {
           int want;
           lock(gate){if(aborted)return;want=(int)Math.Min(part.End-part.At,buf.Length);}
           if(want<=0)break;
-          int allowed=j.Allow(want);if(allowed==0)return;
-          int n=input.Read(buf,0,allowed);if(n==0)throw new EndOfStreamException();
+          
+          bool save=false;int n=j.ReadLimited(input,buf,want);if(j.stop)return;if(n==0)throw new EndOfStreamException();
           lock(gate){
            if(aborted)return;
            n=(int)Math.Min(n,part.End-part.At);
            if(n<=0)break;
            output.Position=part.At;output.Write(buf,0,n);
            part.At+=n;j.chunks[worker]+=n;j.downloaded+=n;j.bytes+=n;
-           if(elapsed.ElapsedMilliseconds-drawAt>=500)PublishGaps();if(elapsed.ElapsedMilliseconds-lastSave>=8000)Snapshot();
+           if(j.canResume&&!saving&&elapsed.ElapsedMilliseconds-lastSave>=8000)save=saving=true;
+           else if(elapsed.ElapsedMilliseconds-drawAt>=500)PublishGaps();
+          }
+          if(save){
+           try{Snapshot();}
+           finally{lock(gate){lastSave=elapsed.ElapsedMilliseconds;saving=false;}}
           }
          }
         }
@@ -238,7 +258,7 @@ public partial class Job {
      string stale=Path.Combine(Temp,"v2.map");if(File.Exists(stale))File.Delete(stale);
      using(var f=File.Create(part))using(var input=probe.GetResponseStream()){
       CheckSpace(path,total);byte[] data=new byte[65536];int n;
-      while(!stop&&(n=input.Read(data,0,Allow(data.Length)))>0){
+      while(!stop&&(n=ReadLimited(input,data,data.Length))>0){
        f.Write(data,0,n);downloaded+=n;bytes+=n;chunks[0]=bytes;
       }
       if(stop)return;if(total>=0&&total!=bytes)throw new EndOfStreamException();
@@ -257,8 +277,8 @@ public partial class Job {
     if(stop)return;
     if(new FileInfo(part).Length!=total)throw new InvalidOperationException("文件长度校验失败");
     VerifyExpected(part);if(stop)return;File.Move(part,path);
-    foreach(string suffix in new[]{"v2.map","v2.map.new"})try{File.Delete(Path.Combine(Temp,suffix));}catch(IOException){}
-    try{Directory.Delete(Temp);}catch(IOException){}return;
+    foreach(string suffix in new[]{"v2.map","v2.map.new"})try{File.Delete(Path.Combine(Temp,suffix));}catch(IOException){}catch(UnauthorizedAccessException){}
+    try{Directory.Delete(Temp);}catch(IOException){}catch(UnauthorizedAccessException){}return;
    }catch(Exception ex){
     if(stop)return;
     if(attempt>=3||!(ex is WebException||ex is EndOfStreamException)||!Transient(ex))throw;

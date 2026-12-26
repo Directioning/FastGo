@@ -1,0 +1,15 @@
+Version,Run,Case,Round,MiB,Seconds,MiBps,Valid
+2.2.1,wan221p,ed4,0,256,23.3318,10.97,True
+2.2.1,wan221p,ed4,1,256,43.9400,5.83,True
+2.2.1,wan221p,bt1,0,256,48.5349,5.27,True
+2.2.1,wan221p,bt1,1,256,48.5368,5.27,True
+2.2.1,wan221p,torrent,0,256,47.5299,5.39,True
+2.2.1,wan221p,torrent,1,256,193.3273,1.32,True
+2.2.0,compare220,ed4,0,256,22.2895,11.49,True
+2.2.0,compare220,ed4,1,256,23.1608,11.05,True
+2.2.0,compare220,bt1,0,256,48.5002,5.28,True
+2.2.0,compare220,bt1,1,256,48.4930,5.28,True
+2.2.1,retest221,ed4,0,256,22.7213,11.27,True
+2.2.1,retest221,ed4,1,256,21.7183,11.79,True
+2.2.1,retest221,torrent,0,256,47.7275,5.36,True
+2.2.1,retest221,torrent,1,256,69.0654,3.71,True

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -37,7 +37,7 @@ public partial class Job{
  string temp=path+"."+id+".part";bytes=0;
  using(var r=(FtpWebResponse)q.GetResponse())using(var input=r.GetResponseStream())using(var output=File.Create(temp)){
  total=r.ContentLength;var buf=new byte[65536];int n;phases[0]="正在接收数据…";
- while(!stop&&(n=input.Read(buf,0,Allow(buf.Length)))>0){
+ while(!stop&&(n=ReadLimited(input,buf,buf.Length))>0){
  output.Write(buf,0,n);bytes+=n;chunks[0]=bytes;downloaded+=n;info=total>0?((double)bytes/total).ToString("P1"):bytes/1024+" KB";}
  if(stop)return;if(total>=0&&total!=bytes)throw new IOException("FTP 长度不符");}
  File.Move(temp,path);actual=path;

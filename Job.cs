@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Net;
 using System.Linq;
@@ -53,18 +53,53 @@ public partial class Job {
  [System.Web.Script.Serialization.ScriptIgnore] public long downloaded;
  private long window,used;
  private readonly object gate=new object();
- int Allow(int requested){
- while(!stop){
- int cap=kbLimit;if(cap<=0){int share=GlobalAllowance(requested);if(share>0)return share;Thread.Sleep(15);continue;}
- lock(gate){
- long now=Stopwatch.GetTimestamp();
- if(window==0||now-window>=Stopwatch.Frequency/10){window=now;used=0;}
- int n=(int)Math.Min(requested,cap*1024L/10-used);
- if(n>0){n=GlobalAllowance(n);if(n>0){used+=n;return n;}}
+ struct Grant {
+  public long Local,Global;
  }
- Thread.Sleep(15);
+ static long NextWindow(long start,long now){
+  long step=Stopwatch.Frequency/10;
+  return start!=0&&now-start<2*step?start+step:now;
  }
- return 0;
+ static int WaitMs(long start,long now){
+  long ticks=Stopwatch.Frequency/10-(now-start);
+  return (int)Math.Max(1,Math.Min(100,(ticks*1000+Stopwatch.Frequency-1)/Stopwatch.Frequency));
+ }
+ int Allow(int requested){Grant unused;return Allow(requested,out unused);}
+ int Allow(int requested,out Grant ticket){
+  ticket=new Grant();
+  while(!stop){
+   int cap=kbLimit,delay=1;
+   if(cap<=0){
+    int n=GlobalAllowance(requested,ref ticket,ref delay);
+    if(n>0)return n;
+   }else lock(gate){
+    long now=Stopwatch.GetTimestamp();
+    if(window==0||now-window>=Stopwatch.Frequency/10){window=NextWindow(window,now);used=0;}
+    int n=(int)Math.Min(requested,cap*1024L/10-used);
+    if(n<=0)delay=WaitMs(window,now);
+    else{
+     n=GlobalAllowance(n,ref ticket,ref delay);
+     if(n>0){ticket.Local=window;used+=n;return n;}
+    }
+   }
+   Thread.Sleep(delay);
+  }
+  return 0;
+ }
+ int ReadLimited(Stream input,byte[] buf,int want){
+  if(kbLimit<=0&&GlobalKB<=0)return stop?0:input.Read(buf,0,want);
+  Grant ticket;
+  int allowed=Allow(want,out ticket),n=0;
+  if(allowed==0)return 0;
+  try{n=input.Read(buf,0,allowed);return n;}
+  finally{
+   // Refund only the windows that issued this reservation.
+   int excess=allowed-n;
+   if(excess>0){
+    if(ticket.Local!=0)lock(gate)if(window==ticket.Local)used-=excess;
+    if(ticket.Global!=0)lock(bandwidth)if(intervalStart==ticket.Global)consumed-=excess;
+   }
+  }
  }
  void MediaLine(string line){
  if(line==null)return;
@@ -83,7 +118,7 @@ public partial class Job {
  public string Temp {get{return path+"."+id+".parts";}}
  HttpWebResponse Open(long a,long b,string source=null){
  var q=(HttpWebRequest)WebRequest.Create(source??url);
- q.UserAgent="FastGo/2.0"; q.Timeout=15000;q.ReadWriteTimeout=20000;
+ q.UserAgent="FastGo/2.2.1"; q.Timeout=15000;q.ReadWriteTimeout=20000;
  if(!string.IsNullOrEmpty(proxy))q.Proxy=new WebProxy(proxy);
  if(a>=0)q.AddRange(a,b);
  return (HttpWebResponse)q.GetResponse();
@@ -119,7 +154,7 @@ public partial class Job {
  if(size<=0){if((int)r.StatusCode!=200)throw new IOException("响应不完整");total=r.ContentLength;}
  using(var s=r.GetResponseStream()){
  byte[] buf=new byte[65536];int n;
- phases[i]="正在接收数据…";while(!stop&&(n=s.Read(buf,0,Allow(buf.Length)))>0){
+ phases[i]="正在接收数据…";while(!stop&&(n=ReadLimited(s,buf,buf.Length))>0){
  if(size>0&&f.Length+n>end-start+1)throw new IOException("分段超长");
  f.Write(buf,0,n);chunks[i]=f.Length;Interlocked.Add(ref downloaded,n);Interlocked.Add(ref bytes,n);}
  if(stop)return;
