@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "FastGo 飞速下载助手",
+  "version": "2.0",
+  "permissions": [
+    "webRequest",
+    "clipboardWrite",
+    "activeTab",
+    "storage",
+    "downloads",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "video.js"
+      ],
+      "all_frames": true
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8y5ee2oGae4AeBFhOzbqNYc0pwtdcwekiqEQ8tPU1SIcKkDd66bXxPeYyV5CsS0ZIaTtcswfIcCXfxUIoSNeKjQD688wefVidmsUeBN3soxO3ZOPWrG0+Vge8E3CG+9n6pvx6X33doxYmmR5pIH2tkVpqkblaxRotY0Itn2YvXniVmwAQt28Dx7n89IVMZjiBqeZVkCJAG+WVd8tDSnSxzo3uzgU1zT2vCg4dhP9o0LasNn9t2SbBEJ8A+VIAMgSezWv4jG0zzQL4XXm/fReJQKj/cZfE4MBqBdkT4gLIclDru9K4NdC+T3DQgIGpJjMMzisDyyI8498OBNCNDtfEQIDAQAB",
+  "icons": {
+    "128": "logo128.png",
+    "32": "logo32.png",
+    "48": "logo48.png",
+    "16": "logo16.png"
+  }
+}
