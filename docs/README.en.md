@@ -1,6 +1,6 @@
 # FastGo
 
-[简体中文](../README.md) · Windows x64 · GPL-3.0-only
+[简体中文](../README.md) · Windows x64 · MIT
 
 A WinForms download manager with a shared queue for HTTP(S), FTP(S), SFTP, BitTorrent and eD2k. Paste one URL per line. Use Eco for lower concurrency or Full Speed for more connections. The details view separates discovered peers from active transfers.
 
