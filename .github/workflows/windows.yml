@@ -1,0 +1,24 @@
+name: Windows build and regression tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fastgo:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check versions and compile
+        shell: pwsh
+        run: |
+          ./sync-version.ps1
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw "Generated versions are stale" }
+          ./build.cmd
+          if ($LASTEXITCODE) { throw "Build failed" }
+      - name: Protocol and rate regressions
+        shell: pwsh
+        run: ./test.ps1

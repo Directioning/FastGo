@@ -18,9 +18,12 @@ test=bind=='127.0.0.1' and client=='127.0.0.1'
 if not test and (not addr.is_global or addr.is_multicast):raise ValueError('Client must be a public unicast IPv4')
 allowed={client}
 assert nodes==4
+bt_count=int(sys.argv[8]) if len(sys.argv)>8 else 1
+if not 1<=bt_count<=4:raise ValueError("BT peers must be 1..4")
+bt_ports=range(18910,18910+bt_count)
 external=str(ipaddress.IPv4Address(sys.argv[7]))
 if not test and (not ipaddress.ip_address(external).is_global or ipaddress.ip_address(external).is_multicast):raise ValueError("Public server IPv4 required")
-timer=threading.Timer(1800,lambda:os._exit(0));timer.daemon=True;timer.start()
+# The GUI owns the service lifetime via stdin.
 def watch():
     sys.stdin.buffer.read(1);os._exit(0)
 threading.Thread(target=watch,daemon=True).start()
@@ -78,7 +81,7 @@ key=digest(parts);del data
 priv=rsa.generate_private_key(public_exponent=65537,key_size=2048)
 name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'FastGo Lab')])
 now=datetime.datetime.now(datetime.timezone.utc)
-cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(priv.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=10)).not_valid_after(now+datetime.timedelta(days=1)).add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(bind))]),False).sign(priv,hashes.SHA256())
+cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(priv.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=10)).not_valid_after(now+datetime.timedelta(days=365)).add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(bind))]),False).sign(priv,hashes.SHA256())
 pem=pathlib.Path('tls.pem')
 pem.write_bytes(priv.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())+cert.public_bytes(serialization.Encoding.PEM))
 tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(str(pem));pem.unlink()
@@ -177,7 +180,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self): self.do_GET(True)
     def do_GET(self,head=False):
         if self.path.startswith('/announce?'):
-            return self.blob(lt.bencode({b'interval':60,b'peers':socket.inet_aton(external)+pack('>H',18910)}),head)
+            return self.blob(lt.bencode({b'interval':60,b'peers':b''.join(socket.inet_aton(external)+pack('>H',port) for port in bt_ports)}),head)
+        if self.path=='/bt-stats.json':return self.blob(telemetry,head)
         if self.path=='/config.json':return self.blob(json.dumps(config).encode(),head)
         if self.path=='/bench.torrent':return self.blob(torrent,head)
         if self.path!='/bench.bin':return self.send_error(404)
@@ -207,28 +211,44 @@ t=lt.create_torrent(fs,262144,lt.create_torrent.v1_only)
 tracker=f'http://{external}:18880/announce'
 t.add_tracker(tracker)
 lt.set_piece_hashes(t,str(root));torrent=lt.bencode(t.generate());ti=lt.torrent_info(torrent)
-ss=lt.session(dict(listen_interfaces=f'{bind}:18910',enable_dht=False,enable_lsd=False,enable_natpmp=False,enable_upnp=False,enable_incoming_utp=False,enable_outgoing_utp=False,allow_multiple_connections_per_ip=True,upload_rate_limit=limit*1048576))
-ipfilter=lt.ip_filter();ipfilter.add_rule('0.0.0.0','255.255.255.255',1)
+sessions=[]
+ipfilter=lt.ip_filter()
+ipfilter.add_rule('0.0.0.0','255.255.255.255',1)
 for ip in allowed:ipfilter.add_rule(ip,ip,0)
-ss.set_ip_filter(ipfilter)
-if ss.listen_port()!=18910:raise RuntimeError("BT port 18910 unavailable")
-h=ss.add_torrent({'ti':ti,'save_path':str(root.absolute())})
-while not h.status().is_seeding:
-    if h.status().errc.value():raise RuntimeError(h.status().errc.message())
+for port in bt_ports:
+    ss=lt.session(dict(listen_interfaces=f'{bind}:{port}',enable_dht=False,
+        enable_lsd=False,enable_natpmp=False,enable_upnp=False,enable_incoming_utp=False,
+        enable_outgoing_utp=False,allow_multiple_connections_per_ip=True,
+        upload_rate_limit=limit*1048576//bt_count))
+    ss.set_ip_filter(ipfilter)
+    if ss.listen_port()!=port:raise RuntimeError(f"BT port {port} unavailable")
+    h=ss.add_torrent({'ti':ti,'save_path':str(root.absolute())})
+    sessions.append((ss,h))
+while not all(h.status().is_seeding for _,h in sessions):
+    for _,h in sessions:
+        if h.status().errc.value():raise RuntimeError(h.status().errc.message())
     time.sleep(.1)
-config=dict(wan=1,mib=size,bt=str(ti.info_hashes().v1),ed=key.hex().upper(),nodes=nodes,pin=pin,ssh=sshkey.get_name()+' '+sshkey.get_base64())
+def snapshot(states):
+    return json.dumps(dict(v=1,unix_ms=time.time_ns()//1000000,
+        ports=[dict(port=p,bytes=s.total_payload_upload,peers=s.num_peers,
+                    rate=s.upload_payload_rate) for p,s in zip(bt_ports,states)])).encode()
+telemetry=snapshot([h.status() for _,h in sessions])
+config=dict(wan=1,bt_count=bt_count,mib=size,bt=str(ti.info_hashes().v1),ed=key.hex().upper(),nodes=nodes,pin=pin,ssh=sshkey.get_name()+' '+sshkey.get_base64())
 serve(FTP,18881)
 for i in range(nodes+1):serve(Peer,18882+i)
 serve(SSH,18905);serve(HTTP,18904);serve(HTTP,18880)
-for link in [f'http://{external}:18880/bench.bin',f'https://{external}:18904/bench.bin',f'ftp://{external}:18881/bench.bin',f'ftps://{external}:18881/bench.bin',f'sftp://bench@{external}:18905/bench.bin',f'http://{external}:18880/bench.torrent',f'magnet:?xt=urn:btih:{ti.info_hashes().v1}&dn=bench.bin&xl={N}&tr={tracker}&x.pe={external}:18910',f'ed2k://|file|bench.bin|{N}|{key.hex().upper()}|/']:
+for link in [f'http://{external}:18880/bench.bin',f'https://{external}:18904/bench.bin',f'ftp://{external}:18881/bench.bin',f'ftps://{external}:18881/bench.bin',f'sftp://bench@{external}:18905/bench.bin',f'http://{external}:18880/bench.torrent',f'magnet:?xt=urn:btih:{ti.info_hashes().v1}&dn=bench.bin&xl={N}&tr={tracker}'+''.join(f'&x.pe={external}:{port}' for port in bt_ports),f'ed2k://|file|bench.bin|{N}|{key.hex().upper()}|/']:
     print('LINK '+link,flush=True)
 print('PIN '+pin,flush=True)
 print('READY',flush=True)
 then=clock();last=0
 while True:
-    time.sleep(1);s=h.status();total=Stats.sent+s.total_payload_upload;now=clock()
-    print(f'METER {(total-last)/(now-then)/1048576:.2f} {Stats.active+s.num_peers} {total/1048576:.1f}',flush=True)
+    time.sleep(1);states=[h.status() for _,h in sessions];total=Stats.sent+sum(s.total_payload_upload for s in states);now=clock()
+    print(f'METER {(total-last)/(now-then)/1048576:.2f} {Stats.active+sum(s.num_peers for s in states)} {total/1048576:.1f}',flush=True)
+    telemetry=snapshot(states)
     last=total;then=now
+
+
 
 
 

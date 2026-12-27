@@ -9,6 +9,17 @@ using System.Linq;
 partial class App {
  public class Mail{public string url{get;set;} public string kind{get;set;} public string page{get;set;}}
  static string spool=Path.Combine(Application.StartupPath,"inbox");
+ static bool IsDownloadLink(string s){
+  return !string.IsNullOrEmpty(s)&&s.Length<=16384&&!s.Any(char.IsControl)&&!s.Contains("\"")&&
+   (s.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase)||s.StartsWith("ed2k://|file|",StringComparison.OrdinalIgnoreCase));
+ }
+ static void SubmitLink(string s){
+  if(!IsDownloadLink(s))throw new ArgumentException("Invalid magnet or eD2k link.");
+  Directory.CreateDirectory(spool);
+  string temp=Path.Combine(spool,Guid.NewGuid().ToString("N")+".tmp");
+  File.WriteAllText(temp,new JavaScriptSerializer().Serialize(new Mail{url=s,kind="protocol"}));
+  File.Move(temp,Path.ChangeExtension(temp,".msg"));
+ }
  bool receiving;
  void Inbox(){
  if(receiving||!Directory.Exists(spool))return;
@@ -19,6 +30,16 @@ partial class App {
  receiving=true;
  try{
  Mail m=json.Deserialize<Mail>(File.ReadAllText(p));Uri u;
+ if(m.kind=="protocol"){
+  File.Delete(p);
+  if(!IsDownloadLink(m.url)||SplitLinks(m.url).Length!=1)continue;
+  RestoreMain();
+  if(MessageBox.Show(this,m.url.Length>400?m.url.Substring(0,400)+"…":m.url,
+   english?"Add download?":"添加下载任务？",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes){
+   links.Text=m.url;mode.SelectedIndex=0;Add();
+  }
+  continue;
+ }
  if(!WebAddress(m.url,out u)||m.url.Length>16384||m.url.Contains("\"")||m.url.Contains("\\")||m.url.EndsWith("/.."))throw new IOException();
  links.Text=u.AbsoluteUri;mode.SelectedIndex=m.kind=="file"?1:2;
  Add();var j=jobs.Last();if(m.kind=="video"&&m.page!=null&&WebAddress(m.page,out u))j.sourcePage=u.AbsoluteUri;

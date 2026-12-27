@@ -4,7 +4,13 @@ try:
 except (ImportError, OSError) as exc:
     print(str(exc), file=sys.stderr, flush=True)
     sys.exit(71)
-import time, pathlib, os, threading
+import time, pathlib, os, threading, json, zlib
+wire=os.environ.pop("FASTGO_BT_PROTOCOL","")=="1"
+def emit(kind,*fields,flush=True):
+    if wire:
+        print(json.dumps(dict(v=1,event=kind,fields=[str(x) for x in fields]),separators=(",",":")),flush=True)
+    elif kind=="progress":print(*fields,flush=True)
+    elif kind!="resume":print(kind,*fields,flush=True)
 class FlowHealth:
     """Require a fast period on this connection before treating a trickle as a fault."""
     def __init__(self):
@@ -42,6 +48,62 @@ class FlowHealth:
             else:self.slow_since=None
         return self.slow_since is not None and now-self.slow_since>=30
 
+def fingerprint(ti,root):
+    files=ti.file_storage() if hasattr(ti,"file_storage") else ti.files()
+    if files.num_files()>4096:raise ValueError("too many files")
+    result=[]
+    for i in range(files.num_files()):
+        path=(root/files.file_path(i)).resolve()
+        if root not in path.parents:raise ValueError("outside task")
+        if not path.exists():
+            result.append(None)
+            continue
+        st=path.stat()
+        result.append([st.st_size,st.st_mtime_ns,st.st_ino])
+    return result
+
+def restore_pieces(path,params,root):
+    import json
+    try:
+        ti=params.ti
+        if not ti or not path.is_file() or path.stat().st_size>8388608:return False
+        data=json.loads(path.read_bytes())
+        if data["v"]!=1 or data["hash"]!=str(ti.info_hashes().get_best()):return False
+        if data["files"]!=fingerprint(ti,root) or None in data["files"]:return False
+        bits=data["pieces"]
+        if zlib.crc32(bits.encode("ascii"))!=data["crc"]:return False
+        if not isinstance(bits,str) or len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return False
+        params.have_pieces=[x=="1" for x in bits]
+        return True
+    except (OSError,RuntimeError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
+        return False
+
+def checkpoint(sess,h,path,root):
+    import json
+    try:
+        if not h.status().has_metadata:return
+        h.save_resume_data(lt.save_resume_flags_t.flush_disk_cache)
+        deadline=time.monotonic()+4
+        while time.monotonic()<deadline:
+            sess.wait_for_alert(150)
+            for alert in sess.pop_alerts():
+                if isinstance(alert,lt.save_resume_data_failed_alert):return
+                if not isinstance(alert,lt.save_resume_data_alert):continue
+                ti=h.torrent_file()
+                bits="".join("1" if b else "0" for b in alert.params.have_pieces)
+                if len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return
+                data=dict(v=1,hash=str(ti.info_hashes().get_best()),files=fingerprint(ti,root),pieces=bits,crc=zlib.crc32(bits.encode("ascii")))
+                tmp=path.with_suffix(".fastresume.new")
+                with tmp.open("w",encoding="utf8") as f:
+                    json.dump(data,f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp,path)
+                return
+    except (OSError,RuntimeError,ValueError,TypeError,AttributeError,OverflowError):
+        return
+
+
 def main():
     magnet, folder, limit=sys.argv[1:4]
     trial=len(sys.argv)>4
@@ -58,6 +120,16 @@ def main():
                 pending+=chunk
                 while b"\n" in pending:
                     line,pending=pending.split(b"\n",1)
+                    if len(line)>64:continue
+                    if line.startswith(b"{"):
+                        try:
+                            msg=json.loads(line)
+                            if (type(msg) is dict and type(msg.get("v")) is int and msg["v"]==1
+                                and type(msg.get("limit")) is int and 0<=msg["limit"]<=1048576):
+                                requested=msg["limit"]
+                        except ValueError:
+                            pass
+                        continue
                     value=line.rstrip(b"\r")[6:]
                     if line.startswith(b"LIMIT ") and len(value)<=7 and value.isdigit() and int(value)<=1048576:
                         requested=int(value)
@@ -69,18 +141,25 @@ def main():
     out.mkdir(exist_ok=True,parents=True)
     cache=out.parent/(out.name+".fastgo.torrent")
     is_magnet=magnet.lower().startswith("magnet:?")
+    cached=None
+    if cache.exists():
+        try:
+            if cache.stat().st_size>32*1024*1024:raise ValueError("oversize")
+            cached=lt.torrent_info(str(cache))
+        except (RuntimeError,ValueError,OSError) as exc:
+            # A URL may now point to different content. Only a magnet pins identity.
+            if not is_magnet and any(out.iterdir()):
+                raise RuntimeError("种子缓存损坏，已保留下载数据。请恢复原种子缓存后重试。") from exc
     if is_magnet:
         p=lt.parse_magnet_uri(magnet)
-        if cache.exists():
-            ti=lt.torrent_info(str(cache))
-            if ti.info_hashes()==p.info_hashes:
-                p.ti=ti
+        if cached is not None and cached.info_hashes()==p.info_hashes:
+            p.ti=cached
         if not p.trackers and not (p.ti and p.ti.priv()):
             p.trackers=["udp://tracker.opentrackr.org:1337/announce","udp://open.stealth.si:80/announce","http://tracker.opentrackr.org:1337/announce"]
     else:
         p=lt.add_torrent_params()
-        if cache.exists():
-            p.ti=lt.torrent_info(str(cache))
+        if cached is not None:
+            p.ti=cached
         else:
             cap=32*1024*1024
             if magnet.lower().startswith(("http://","https://")):
@@ -124,19 +203,25 @@ def main():
     endpoints=set(p.peers)
     multiport=2<=len(endpoints)<=4 and len({host for host,port in endpoints})==1
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.2.7","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.0","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
+    resume=out.parent/(out.name+".fastresume")
+    if not trial and restore_pieces(resume,p,out):emit("resume","loaded")
     h=sess.add_torrent(p)
     mirror=os.environ.pop("FASTGO_BT_MIRROR","")
     web_status=None
     last_web_bytes=0
     start=time.monotonic()
-    saved=cache.exists()
+    saved=p.ti is not None
     last_payload=0
     last_progress=start
     retry_at=start+25
     health=FlowHealth()
     # Avoid counting handshakes and idle connections as data sources.
+    sample_time=start
+    names={}
+    serial=0
+    breakdown="-"
     sample_at=start
     previous={}
     active=0
@@ -165,7 +250,7 @@ def main():
                         web_status="READY"
                     except (RuntimeError,ValueError):
                         web_status="SKIP"
-                    print("WEB",web_status,flush=True)
+                    emit("WEB",web_status,flush=True)
                 if web_status!="SKIP":
                     received=sum(peer.total_download for peer in h.get_peer_info()
                                  if peer.connection_type==lt.peer_info.web_seed)
@@ -173,7 +258,7 @@ def main():
                     last_web_bytes=received
                     if state!=web_status:
                         web_status=state
-                        print("WEB",state,flush=True)
+                        emit("WEB",state,flush=True)
             if prefer_tcp and time.monotonic()-start>=4:
                 sess.apply_settings({"enable_outgoing_utp":True})
                 if not s.num_peers:
@@ -186,11 +271,30 @@ def main():
             if not s.num_peers:
                 previous={}
                 active=0
+                names={}
+                breakdown="-"
+                sample_time=now
                 sample_at=now
             elif now>=sample_at:
-                current={peer.ip:peer.total_download for peer in h.get_peer_info()
+                stats=h.get_peer_info()
+                current={peer.ip:peer.total_download for peer in stats
                          if peer.connection_type!=lt.peer_info.web_seed}
                 active=sum(value>previous.get(key,0) for key,value in current.items())
+                # Keep addresses in memory only. Counters belong to the current connection.
+                elapsed=max(.25,now-sample_time)
+                sample_time=now
+                names={key:names[key] for key in current if key in names and current[key]>=previous.get(key,0)}
+                rows=[]
+                for peer in stats:
+                    key=peer.ip
+                    if key not in current:continue
+                    if key not in names:
+                        serial+=1
+                        names[key]=serial
+                    total=current[key]
+                    speed=int(max(0,total-previous.get(key,0))/elapsed)
+                    rows.append((speed,total,names[key],max(0,peer.rtt),max(0,peer.download_queue_length),int(bool(peer.flags & lt.peer_info.remote_choked))))
+                breakdown=";".join(",".join(map(str,row)) for row in sorted(sorted(rows,reverse=True)[:12],key=lambda row:row[2])) or "-"
                 previous=current
                 sample_at=now+1
             if s.total_payload_download!=last_payload:
@@ -223,7 +327,7 @@ def main():
                         resets+=1
                         reset_after=now+90*resets
                         last_progress=now
-                        print("RECOVER",resets,flush=True)
+                        emit("RECOVER",resets,flush=True)
             # Retry discovery only after a previously active source disappears.
             if last_payload and not s.num_peers and now-last_progress>=12 and now>=retry_at and not s.is_seeding:
                 h.force_reannounce()
@@ -235,15 +339,24 @@ def main():
                 tmp.write_bytes(lt.bencode({b"info":lt.bdecode(h.torrent_file().info_section())}))
                 os.replace(tmp,cache)
                 saved=True
-            print(int(time.monotonic()-start),s.total_wanted_done,s.total_wanted,s.download_payload_rate,s.num_peers,s.num_seeds,s.total_payload_download,s.total_payload_upload,min(active,s.num_peers),flush=True)
-            if s.is_seeding and s.has_metadata: return
+            emit("progress",int(time.monotonic()-start),s.total_wanted_done,s.total_wanted,s.download_payload_rate,s.num_peers,s.num_seeds,s.total_payload_download,s.total_payload_upload,min(active,s.num_peers),breakdown,flush=True)
+            if s.is_seeding and s.has_metadata:
+                if not trial:
+                    try:resume.unlink(missing_ok=True)
+                    except OSError:pass
+                return
             if trial and (time.monotonic()-start>=60 or s.total_payload_download>104857600):return
             stop.wait(.25 if s.total_wanted>0 and s.download_payload_rate>0 and s.total_wanted-s.total_wanted_done<s.download_payload_rate*2 else .5)
     finally:
         h.pause()
+        if not trial and not h.status().is_seeding:checkpoint(sess,h,resume,out)
         sess.pause()
     if not trial:sys.exit(2)
 if __name__=='__main__':main()
+
+
+
+
 
 
 

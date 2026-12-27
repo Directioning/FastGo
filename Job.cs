@@ -82,7 +82,7 @@ public partial class Job {
      if(n>0){ticket.Local=window;used+=n;return n;}
     }
    }
-   Thread.Sleep(delay);
+   WaitForBudget(delay);
   }
   return 0;
  }
@@ -97,7 +97,7 @@ public partial class Job {
    int excess=allowed-n;
    if(excess>0){
     if(ticket.Local!=0)lock(gate)if(window==ticket.Local)used-=excess;
-    if(ticket.Global!=0)lock(bandwidth)if(intervalStart==ticket.Global)consumed-=excess;
+    if(ticket.Global!=0)lock(bandwidth)if(intervalStart==ticket.Global){consumed-=excess;if(fairWindow==ticket.Global)fairUsed-=excess;}
    }
   }
  }
@@ -113,12 +113,19 @@ public partial class Job {
  if(phases!=null){chunks[0]=n;phases[0]=a[4]=="NA"?"正在接收数据…":"媒体分片 "+a[4];}
  }
  public volatile string state="排队",info="",detail="";
- [NonSerialized] public volatile bool stop,remove;
+ [NonSerialized] public volatile bool remove;
+ volatile bool stopping;
+ readonly object pauseGate=new object();
+ [System.Web.Script.Serialization.ScriptIgnore] public bool stop {
+  get{return stopping;}
+  set{lock(pauseGate){stopping=value;if(value)Monitor.PulseAll(pauseGate);}}
+ }
+ void WaitForBudget(int ms){lock(pauseGate){if(!stopping)Monitor.Wait(pauseGate,ms);}}
  [NonSerialized] public long bytes,total;
  public string Temp {get{return path+"."+id+".parts";}}
  HttpWebResponse Open(long a,long b,string source=null){
  var q=(HttpWebRequest)WebRequest.Create(source??url);
- q.UserAgent="FastGo/2.2.7"; q.Timeout=15000;q.ReadWriteTimeout=20000;
+ q.UserAgent="FastGo/2.3.0"; q.Timeout=15000;q.ReadWriteTimeout=20000;
  if(!string.IsNullOrEmpty(proxy))q.Proxy=new WebProxy(proxy);
  if(a>=0)q.AddRange(a,b);
  return (HttpWebResponse)q.GetResponse();
@@ -160,7 +167,7 @@ public partial class Job {
  if(stop)return;
  if(total>=0&&f.Length!=(size>0?end-start+1:total))throw new IOException("数据不完整");
  phases[i]="完成";return;}}
- }catch{phases[i]="连接中断";if(k==3)throw;Thread.Sleep(500*(k+1));}
+ }catch{phases[i]="连接中断";if(k==3)throw;WaitForBudget(500*(k+1));}
  }
  }});
  if(stop)return;
@@ -189,6 +196,7 @@ public partial class Job {
  catch(Exception e){detail=stop?"已暂停":e.GetBaseException().Message;state=stop?"暂停":"失败";info=detail;}
  }
 }
+
 
 
 

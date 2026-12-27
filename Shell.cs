@@ -162,6 +162,7 @@ partial class App {
    else if(j.UsesEngine)fixedKB+=j.runLimit;
    else managed++;
   }
+  Job.ManagedCount=managed;
   if(live==null)return total>0?fixedKB:0;
   if(total<=0){foreach(var j in live)j.runLimit=0;return 0;}
   int reserved=fixedKB,remaining=managed+live.Count;
@@ -234,6 +235,7 @@ partial class App {
   }catch(Exception e){if(!IsDisposed)MessageBox.Show(this,e.Message);}
  }
 }
+
 
 
 

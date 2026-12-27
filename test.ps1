@@ -10,3 +10,5 @@ foreach($n in $cases){
  & ".\$n.exe"
  if($LASTEXITCODE){throw "Failed $n"}
 }
+./test-rate.ps1
+./test-links.ps1

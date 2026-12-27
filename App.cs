@@ -9,9 +9,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-[assembly:System.Reflection.AssemblyVersion("2.2.7.0")]
+[assembly:System.Reflection.AssemblyVersion("2.3.0.0")]
 [assembly:System.Reflection.AssemblyProduct("FastGo 飞速下载器")]
-[assembly:System.Reflection.AssemblyTitle("FastGo 2.2.7")]
+[assembly:System.Reflection.AssemblyTitle("FastGo 2.3.0")]
 partial class App:Form {
  List<Job> jobs=new List<Job>();
  ListView list=new Grid{View=View.Details,FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,BorderStyle=BorderStyle.None};
@@ -94,7 +94,7 @@ partial class App:Form {
  using(var brush=new SolidBrush(Navy))g.FillRectangle(brush,0,0,W,82);
  g.DrawIcon(mark??Icon,new Rectangle(33,16,50,50));
  using(var title=new Font("Segoe UI",27,FontStyle.Bold,GraphicsUnit.Pixel))Txt(g,"FastGo",title,Color.White,new Rectangle(91,6,131,42));
- Txt(g,Tr("飞速下载器   /   2.2.7"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
+ Txt(g,Tr("飞速下载器   /   2.3.0"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
  Round(g,PanelColor,24,100,W-48,176,16);Round(g,PanelColor,24,292,W-48,H-342,16);
  Round(g,Blue,44,117,4,17,2);Txt(g,Tr("新建下载"),strong,Ink,new Rectangle(56,110,90,30));
  Txt(g,Tr("批量分隔：换行、空格、逗号或分号"),small,Muted,new Rectangle(149,110,270,30));
@@ -107,7 +107,7 @@ partial class App:Form {
  }
  IEnumerable<Job> Selected(){return list.SelectedIndices.Cast<int>().Where(i=>i>=0&&i<view.Count).Select(i=>view[i]).ToArray();}
  App(){
- Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.2.7  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
+ Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.3.0  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
  string iconPath=Path.Combine(Application.StartupPath,"FastGo.ico");if(File.Exists(iconPath))mark=new Icon(iconPath,48,48);
  string map=Path.Combine(Application.StartupPath,"locations.json");if(File.Exists(map))known=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(map));
  InitShell();
@@ -194,11 +194,14 @@ partial class App:Form {
  void Components(){Process.Start(new ProcessStartInfo("cmd.exe","/d /c setup.cmd"){WorkingDirectory=Application.StartupPath,UseShellExecute=false});}
  static System.Threading.EventWaitHandle showSignal;
  [STAThread]static void Main(string[] args){
- Environment.CurrentDirectory=Application.StartupPath;ServicePointManager.DefaultConnectionLimit=256;ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+ Environment.CurrentDirectory=Application.StartupPath;ServicePointManager.DefaultConnectionLimit=256;ServicePointManager.SecurityProtocol=(SecurityProtocolType)0;
  using(var m=new System.Threading.Mutex(false,"FastBox_q_v13"))
  using(showSignal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"FastGo_Show_2")){
   bool acquired=false;
   try{acquired=m.WaitOne(0);}catch(System.Threading.AbandonedMutexException){acquired=true;}
+  if(args.Length==2&&args[0]=="--link"){
+   try{SubmitLink(args[1]);}catch(Exception ex){MessageBox.Show(ex.Message,"FastGo");return;}
+  }
   if(!acquired){
    if(Process.GetProcessesByName("FastGo").Length>1)showSignal.Set();
    else MessageBox.Show("请先退出旧版 FastBox。","FastGo");
@@ -246,7 +249,7 @@ partial class App {
   if(j.quality=="BT"){
    string root=Path.Combine(Path.GetDirectoryName(j.path),j.id);
    foreach(var f in TorrentData(root))yield return f;
-   yield return root+".fastgo.torrent";yield break;
+   yield return root+".fastgo.torrent";yield return root+".fastresume";yield return root+".fastresume.new";yield break;
   }
   if(j.state=="完成")yield return Actual(j);
   string part=j.path+"."+j.id;
@@ -304,3 +307,4 @@ partial class App {
   }
  }
 }
+

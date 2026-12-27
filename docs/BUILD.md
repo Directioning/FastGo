@@ -11,3 +11,21 @@
 ## 测试
 
 test.ps1 使用模拟服务器测试普通传输、分块恢复、两种来源交换和 Kad 报文。加 -Long 会额外等待真实的两分钟补源周期。不需要公网做种。完整测速请看 [实验室说明](BENCHMARKS.md)。
+
+## 2.3.0 的验证步骤
+
+在 Windows x64、PowerShell 7 和 .NET Framework 4.8 环境执行。改版本时先修改 VERSION，运行 ./sync-version.ps1 后检查差异。核心测试不要求下载第三方引擎。
+
+~~~powershell
+./build.cmd
+./test.ps1
+./integration.ps1
+~~~
+
+test-links.ps1 生成随机测试协议名，只使用当前用户临时注册项。integration.ps1 会创建测试目录，启动回环 HTTP 服务并在独立窗体中测量 Tick。测试目录不应加入 Git。
+
+## 编译 WAN 1.4 服务
+
+在 lab/server/runtime 中准备 Windows x64 嵌入式 Python、匹配的 libtorrent、paramiko、cryptography 及其依赖，确保隔离模式能导入这些模块。runtime.zip 必须为新建文件。在 lab/server 运行 ./Build.ps1。请勿打包开发机证书、密钥、虚拟环境或配置。服务生成合成数据，只应在自有机器上使用。默认不自动停止，按包内说明限制客户端并在使用后撤销规则。
+
+本机已安装 FastGo 且回环测试端口空闲时，从 lab/server 执行 python telemetry.py。该测试启动四个本机节点，检查其他回环地址被拒绝、四个端口累计发送至少 64 MiB、采样时间单调递增。公网复测与安装包摘要见[验证记录](validation-2.3.0.md)。

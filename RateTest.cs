@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Diagnostics;
 using System.Threading.Tasks;
@@ -22,6 +22,17 @@ public partial class Job {
    Console.WriteLine("shared={0} rate={1:F3} MiB/s",shared,rate);
    if(rate<4.8||rate>5.4)Environment.ExitCode=1;
   }
+  GlobalKB=6144;ReservedKB=2048;ManagedCount=2;
+  var jobs=new[]{new Job(),new Job()};
+  var sums=new long[2];
+  var clock=Stopwatch.StartNew();
+  Parallel.For(0,2,i=>{
+   var source=new ShortRead();var buf=new byte[65536];
+   while(clock.ElapsedMilliseconds<3000)sums[i]+=jobs[i].ReadLimited(source,buf,buf.Length);
+  });
+  double ratio=(double)sums[0]/(sums[0]+sums[1]);
+  double combined=(sums[0]+sums[1])/1048576.0/clock.Elapsed.TotalSeconds;
+  Console.WriteLine("managed share={0:F2} combined={1:F2} MiB/s with 2 MiB/s reserved",ratio,combined);
+  if(ratio<.4||ratio>.6||combined<3.6||combined>4.35)Environment.ExitCode=1;
  }
 }
-

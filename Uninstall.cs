@@ -35,6 +35,7 @@ public class RemoveFastGo {
    if(k==null||!Same(k.GetValue("InstallLocation") as string,dir))throw new IOException("未找到匹配的安装记录。");
   }
   if(live){
+   Registration.RemoveLinks(dir);
    if(!Same(dir,Registration.Home))throw new IOException();
    if(Process.GetProcessesByName("FastGo").Length!=0||Process.GetProcessesByName("FastGoHost").Length!=0)throw new IOException("请从托盘退出 FastGo，等下载组件关闭后重试。");
    foreach(string host in new[]{@"Google\Chrome",@"Microsoft\Edge"}){
@@ -47,7 +48,7 @@ public class RemoveFastGo {
     Guid id;if(Guid.TryParseExact(Path.GetFileName(backup).Substring(9),"N",out id))Clean(backup);
    }
   }
-  foreach(string link in new[]{Path.Combine(desktop,"FastGo 2.0.lnk"),Path.Combine(desktop,"FastGo 2.1.lnk"),Path.Combine(desktop,"FastGo 2.2.lnk")})
+  foreach(string link in new[]{Path.Combine(desktop,"FastGo 2.0.lnk"),Path.Combine(desktop,"FastGo 2.1.lnk"),Path.Combine(desktop,"FastGo 2.2.lnk"),Path.Combine(desktop,"FastGo 2.3.lnk")})
   if(File.Exists(link)){
    dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
    if(Same((string)shell.CreateShortcut(link).TargetPath,Path.Combine(dir,"FastGo.exe")))File.Delete(link);

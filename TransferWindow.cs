@@ -105,13 +105,28 @@ sealed class TransferWindow : Form {
  main.Enabled=!(job.stop&&job.state=="下载中");cancel.Text=job.state=="暂停"||job.state=="失败"?"关闭":"取消";
  if(page!=0)return;
  long[] data=job.chunks;string[] phases=job.phases;
- int count=data==null?1:data.Length;
+ var sources=job.quality=="BT"&&job.liveBt&&job.state=="下载中"?job.btSources:null;
+ int count=sources!=null?sources.Length:data==null?1:data.Length;
  if(rows.Visible){
  rows.BeginUpdate();
+ string heading=sources==null?"  信息":"  节点速度与请求状态（最多显示 12 个，按本次连接统计）";
+ if(rows.Columns[2].Text!=heading){
+  rows.Columns[2].Text=heading;
+  rows.Columns[1].Text=sources==null?"  已经下载":"  节点已传";
+ }
  while(rows.Items.Count>count)rows.Items.RemoveAt(rows.Items.Count-1);
  for(int i=0;i<count;i++){
  if(rows.Items.Count<=i)rows.Items.Add(new ListViewItem(new[]{"   "+(i+1),"",""}){BackColor=dark?bg:i%2==0?Color.White:Color.FromArgb(244,241,246)});
- var r=rows.Items[i];r.BackColor=dark?bg:i%2==0?Color.White:Color.FromArgb(244,241,246);r.ForeColor=ForeColor;r.SubItems[1].Text="  "+SizeText(data==null?job.bytes:data[i]);
+ var r=rows.Items[i];r.BackColor=dark?bg:i%2==0?Color.White:Color.FromArgb(244,241,246);r.ForeColor=ForeColor;
+ if(sources!=null){
+  var src=sources[i];
+  r.Text=" "+src[2];
+  r.SubItems[1].Text="  "+SizeText(src[1]);
+  r.SubItems[2].Text="  "+SizeText(src[0])+"/秒  ·  "+(src[3]>0?src[3]+" ms":"延迟未知")+"  ·  待收 "+src[4]+(src[5]==1?"  ·  等待对方放行":"");
+  continue;
+ }
+ r.Text="   "+(i+1);
+ r.SubItems[1].Text="  "+SizeText(data==null?job.bytes:data[i]);
  r.SubItems[2].Text="  "+(job.state=="完成"?"完成":job.state!="下载中"||phases==null||phases.Length!=count?Phase():phases[i]);}
  rows.EndUpdate();}
  Invalidate(new Rectangle(0,85,760,300));
@@ -150,6 +165,7 @@ sealed class TransferWindow : Form {
  g.DrawRectangle(Pens.DarkGray,20,y,719,27);
  }
 }
+
 
 
 

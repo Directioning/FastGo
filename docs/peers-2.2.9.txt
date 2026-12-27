@@ -1,0 +1,15 @@
+bt1 5.43 True 0=251MiB/2ms/q1188 
+bt4 5.40 True 0=64MiB/8ms/q416 1=0MiB/1179ms/q6 2=57MiB/10ms/q434 3=128MiB/4ms/q631 
+torrent 5.35 True 0=35MiB/15ms/q277 1=75MiB/7ms/q421 2=70MiB/8ms/q408 3=70MiB/8ms/q413 
+bt1 5.39 True 0=255MiB/2ms/q1315 
+bt4 5.41 True 0=60MiB/9ms/q318 1=63MiB/9ms/q380 2=56MiB/10ms/q368 3=70MiB/8ms/q413 
+torrent 5.43 True 0=77MiB/6ms/q412 1=39MiB/14ms/q316 2=34MiB/16ms/q232 3=100MiB/5ms/q528 
+bt1 5.41 True 0=251MiB/2ms/q1168 
+bt4 5.44 True 0=74MiB/8ms/q446 1=49MiB/13ms/q308 2=48MiB/13ms/q297 3=79MiB/6ms/q451 
+torrent 5.39 True 0=1MiB/480ms/q11 1=118MiB/4ms/q652 2=68MiB/7ms/q352 3=62MiB/10ms/q338 
+bt1 5.42 True 0=250MiB/2ms/q1188 
+bt4 6.29 True 0=4MiB/119ms/q60 1=84MiB/8ms/q544 2=35MiB/16ms/q247 3=131MiB/3ms/q752 
+torrent 5.41 True 0=68MiB/10ms/q405 1=38MiB/17ms/q311 2=69MiB/7ms/q378 3=74MiB/6ms/q483 
+bt1 5.41 True 0=250MiB/2ms/q1264 
+bt4 5.40 True 0=82MiB/7ms/q487 1=58MiB/10ms/q402 2=52MiB/11ms/q340 3=58MiB/10ms/q336 
+torrent 10.17 True 0=25MiB/12ms/q249 1=37MiB/8ms/q384 2=100MiB/3ms/q872 3=89MiB/3ms/q760 

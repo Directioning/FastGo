@@ -30,14 +30,25 @@ public partial class Job {
  }
  static readonly object bandwidth=new object();
  static long intervalStart,consumed;
- static int GlobalAllowance(int wanted,ref Grant ticket,ref int delay){
+ internal static volatile int ManagedCount;
+ long fairWindow,fairUsed;
+ int GlobalAllowance(int wanted,ref Grant ticket,ref int delay){
   int limit=GlobalKB;if(limit>0)limit=Math.Max(1,limit-ReservedKB);
   if(limit<=0)return wanted;
   lock(bandwidth){
    long now=Stopwatch.GetTimestamp();
    if(intervalStart==0||now-intervalStart>=Stopwatch.Frequency/10){intervalStart=NextWindow(intervalStart,now);consumed=0;}
    int n=(int)Math.Min(wanted,limit*1024L/10-consumed);
-   if(n<=0){delay=WaitMs(intervalStart,now);return 0;}ticket.Global=intervalStart;consumed+=n;return n;
+   if(n<=0){delay=WaitMs(intervalStart,now);return 0;}
+   if(fairWindow!=intervalStart){fairWindow=intervalStart;fairUsed=0;}
+   // Share by task, not by connection. Lend spare capacity late in a window.
+   int count=ManagedCount;
+   if(count>1&&now-intervalStart<Stopwatch.Frequency*8/100){
+    long left=limit*1024L/10/count-fairUsed;
+    if(left<=0){delay=Math.Max(1,WaitMs(intervalStart,now)-20);return 0;}
+    n=(int)Math.Min(n,left);
+   }
+   ticket.Global=intervalStart;consumed+=n;fairUsed+=n;return n;
   }
  }
  // Only track unfilled intervals. Splits and writes use the same lock.
@@ -106,16 +117,20 @@ public partial class Job {
    j.gaps=gaps;
    drawAt=elapsed.ElapsedMilliseconds;
   }
+  [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
+  static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle handle);
   bool saving;
   void Snapshot(){
-   long[] remaining;
+   long[] remaining;Microsoft.Win32.SafeHandles.SafeFileHandle handle;
    lock(gate){
     PublishGaps();
-    output.Flush(true);
-    if(!j.canResume)return;
+    output.Flush(false);handle=output.SafeFileHandle;
     remaining=j.gaps;
    }
-   // Immutable ordered ranges describe only data already flushed to disk.
+   // Freeze ranges and drain managed buffering under gate. The native barrier
+   // runs outside it. Concurrent writes can only make this map conservative.
+   if(!FlushFileBuffers(handle))throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+   if(!j.canResume)return;
    using(var w=new BinaryWriter(File.Create(map+".new"))){
     w.Write("FG2");w.Write(validator+"|"+j.expected);w.Write(j.total);w.Write(remaining.Length/2);
     foreach(long offset in remaining)w.Write(offset);
@@ -288,5 +303,7 @@ public partial class Job {
   }
  }
 }
+
+
 
 
