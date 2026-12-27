@@ -1,0 +1,13 @@
+Run,Mode,Round,MiB,Seconds,MiBps,MiddleMiBps,Channels,Valid,MeanActiveMiddle,MaxActiveMiddle
+four226,bt1,0,256,101.7472,2.52,3.356,1,True,,
+four226,bt4,0,256,28.5218,8.98,11.787,4,True,,
+four226,torrent,0,256,25.5216,10.03,11.407,4,True,,
+four226,bt1,1,256,47.2514,5.42,5.778,1,True,,
+four226,bt4,1,256,47.2705,5.42,5.777,4,True,,
+four226,torrent,1,256,41.8895,6.11,6.642,4,True,,
+four227,bt1,0,256,47.3046,5.41,5.779,1,True,1.0,1
+four227,bt4,0,256,26.3819,9.70,11.736,4,True,4.0,4
+four227,torrent,0,256,25.5461,10.02,11.535,4,True,4.0,4
+four227,bt1,1,256,47.5301,5.39,5.795,1,True,1.0,1
+four227,bt4,1,256,25.4510,10.06,11.787,4,True,4.0,4
+four227,torrent,1,256,47.3982,5.40,5.785,4,True,4.0,4

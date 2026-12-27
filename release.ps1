@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 .\build.cmd
 if($LASTEXITCODE){throw 'Compilation failed'}
@@ -20,7 +20,7 @@ try{
  }
 }finally{$zip.Dispose()}
 ('static class Package { public const string Digest="'+(Get-FileHash $zipPath).Hash+'"; }')|Set-Content Package.cs -Encoding ascii
-$exe='FastGo-2.2.1-Setup-x64.exe'
+$exe='FastGo-2.2.7-Setup-x64.exe'
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /win32icon:FastGo.ico "/out:$exe" /resource:FastGo.ico,FastGo.ico /resource:FastGo.zip,FastGo.zip /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll Setup.cs Package.cs Registration.cs
 if($LASTEXITCODE){throw 'Setup compilation failed'}
 $dir=New-Item -ItemType Directory -Path ('test-install-'+[guid]::NewGuid().ToString('N'))

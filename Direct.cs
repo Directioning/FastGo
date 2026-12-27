@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -15,9 +15,10 @@ public partial class Job {
  public static volatile int GlobalKB,ReservedKB;
  [ScriptIgnore] public bool UsesEngine{get{return quality=="BT"||quality=="SFTP"||(!External&&quality!="文件");}}
  [ScriptIgnore] public volatile long[] gaps;
- [ScriptIgnore] public int runLimit;
+ [ScriptIgnore] public volatile int runLimit;
  [ScriptIgnore] public volatile int liveThreads;
  [ScriptIgnore] public volatile string peerStats="";
+ [ScriptIgnore] public volatile bool liveBt;
  public int LimitKB(){return runLimit<=0?kbLimit:kbLimit<=0?runLimit:Math.Min(runLimit,kbLimit);}
  public static void CheckSpace(string where,long need){
   if(need<=0)return;

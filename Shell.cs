@@ -151,9 +151,30 @@ partial class App {
  }
  Dictionary<Job,long> prev=new Dictionary<Job,long>();
  DateTime then=DateTime.UtcNow;
+ // Fixed engines keep their launch budget. Live BT shares what remains
+ // with managed downloads, returning any unused per-task allowance.
+ static int AllocateBandwidth(IEnumerable<Job> tasks,int total){
+  int fixedKB=0,managed=0;
+  List<Job> live=null;
+  foreach(var j in tasks){
+   if(j.state!="下载中")continue;
+   if(j.liveBt){if(live==null)live=new List<Job>();live.Add(j);}
+   else if(j.UsesEngine)fixedKB+=j.runLimit;
+   else managed++;
+  }
+  if(live==null)return total>0?fixedKB:0;
+  if(total<=0){foreach(var j in live)j.runLimit=0;return 0;}
+  int reserved=fixedKB,remaining=managed+live.Count;
+  foreach(var j in live.OrderBy(x=>x.kbLimit>0?x.kbLimit:int.MaxValue)){
+   int share=Math.Max(1,(total-reserved)/remaining--);
+   j.runLimit=share;
+   reserved+=j.LimitKB();
+  }
+  return reserved;
+ }
  void Tick(){
   var now=DateTime.UtcNow;double dt=Math.Max(.01,(now-then).TotalSeconds);then=now;
-  int busy=0,done=0,failed=0,queued=0,reserved=0;double speed=0;bool dirty=false;
+  int busy=0,done=0,failed=0,queued=0;double speed=0;bool dirty=false;
   long ticks=DateTime.Now.Ticks;
   for(int i=jobs.Count-1;i>=0;i--){
    Job j=jobs[i];
@@ -166,17 +187,17 @@ partial class App {
     }
    }
    if(!closing&&j.state=="定时"&&ticks>=j.startTicks)j.state="排队";
-   if(j.state=="下载中"){busy++;if(j.UsesEngine)reserved+=j.runLimit;}
+   if(j.state=="下载中"){busy++;}
    if(j.state=="排队")queued++;
   }
   if(!closing&&queued>0&&busy<limit.Value){
    int budget=Math.Max(1,(int)limit.Value);
    foreach(var j in jobs.Where(x=>x.state=="排队"&&!x.remove).OrderByDescending(x=>x.priority).ThenByDescending(x=>P2P(x)&&x.bytes>0?1:0).Take(budget-busy).ToArray()){
     if(Conflict(j,false)){j.state="暂停";j.info="相同资源正在下载";queued--;dirty=true;continue;}
-    Dispatch(j,budget);busy++;queued--;if(j.UsesEngine)reserved+=j.runLimit;
+    Dispatch(j,budget);busy++;queued--;
    }
   }
-  Job.ReservedKB=reserved;
+  Job.ReservedKB=AllocateBandwidth(jobs,Job.GlobalKB);
   foreach(var j in jobs){
    string state=j.state,was;
    if(!states.TryGetValue(j,out was)||was!=state){
@@ -199,7 +220,7 @@ partial class App {
  void LimitSettings(){
   using(var f=new Form{Text="下载限速",Icon=Icon,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(490,210),Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
    var num=new NumericUpDown{Left=24,Top=30,Width=150,Maximum=1048576,Value=Job.GlobalKB,ThousandsSeparator=true};
-   f.Controls.AddRange(new Control[]{num,new Label{Left=188,Top=32,Width=270,Text="KiB/s    设为 0 即可取消限速"},new Label{Left=24,Top=78,Width=442,Height=72,Text="普通文件、FTP 和电驴共享限额。BT、视频和 SFTP 启动时按并行任务上限分配额度，修改后请暂停再继续。"},new Button{Text="保存",DialogResult=DialogResult.OK,Left=346,Top=154,Width=116,Height=36}});
+   f.Controls.AddRange(new Control[]{num,new Label{Left=188,Top=32,Width=270,Text="KiB/s    设为 0 即可取消限速"},new Label{Left=24,Top=78,Width=442,Height=72,Text="普通文件、FTP、电驴及 LT 引擎的 BT 任务按运行情况共享限额。其他 BT、视频及 SFTP 修改后请暂停再继续。"},new Button{Text="保存",DialogResult=DialogResult.OK,Left=346,Top=154,Width=116,Height=36}});
    if(f.ShowDialog(this)==DialogResult.OK){Job.GlobalKB=(int)num.Value;StoreSettings();}
   }
  }

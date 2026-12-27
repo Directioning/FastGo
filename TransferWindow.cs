@@ -54,7 +54,7 @@ sealed class TransferWindow : Form {
  var cap=new NumericUpDown{Minimum=0,Maximum=1048576,Value=Math.Min(1048576,Math.Max(j.kbLimit,0)),ThousandsSeparator=true};
  Option(new Label{Text="最高下载速度",Font=bold},28,82,240,27,1);Option(cap,30,120,160,32,1);
  Option(new Label{Text="KiB/秒    （0 表示不限速）"},205,122,390,34,1);
- Option(new Label{Text=j.quality=="BT"?"BT 限速在暂停并继续后生效。全速模式的磁力任务使用 libtorrent，切换引擎时会校验已有数据。":(j.quality=="文件"||j.quality=="eD2k")?"限制当前任务所有分段的总速度，修改后即时生效。":"媒体任务由 yt-dlp 控制速度。修改后请暂停并继续，下一次启动时生效。"},30,176,680,70,1);
+ Option(new Label{Text=j.quality=="BT"?"LT 引擎支持运行中调速。其他 BT 任务请暂停后继续，新的限速才会生效。":(j.quality=="文件"||j.quality=="eD2k")?"限制当前任务所有分段的总速度，修改后即时生效。":"媒体任务由 yt-dlp 控制速度。修改后请暂停并继续，下一次启动时生效。"},30,176,680,70,1);
  cap.ValueChanged+=(s,e)=>job.kbLimit=(int)cap.Value;
  var reveal=new CheckBox{Text="下载完成后打开所在文件夹并选中文件",Checked=j.showFolder};
  var close=new CheckBox{Text="下载完成后自动关闭此进度窗口",Checked=j.closeWindow};

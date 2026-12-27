@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -97,8 +97,12 @@ public partial class Job{
  total=declaredSize>0?declaredSize:-1;info="检查 BT 组件…";if(stop)return;
  string output=Path.Combine(Path.GetDirectoryName(path),id);Directory.CreateDirectory(output);actual=output;
  string src=url;
- if(src.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase)&&
-    (File.Exists(output+".fastgo.torrent")||Turbo)&&!useAriaForMagnet){
+ bool magnet=src.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase);
+ bool cached=File.Exists(output+".fastgo.torrent");
+ bool fresh=!Directory.EnumerateFileSystemEntries(output).Any();
+ bool whole=string.IsNullOrWhiteSpace(btFiles);
+ bool torrent=whole&&(File.Exists(src)||src.StartsWith("http://",StringComparison.OrdinalIgnoreCase)||src.StartsWith("https://",StringComparison.OrdinalIgnoreCase));
+ if(!useAriaForMagnet&&whole&&(cached||(Turbo&&fresh&&(magnet||torrent)))){
     if(declaredSize>0&&!Directory.EnumerateFileSystemEntries(output).Any())CheckSpace(output,declaredSize);
     try{
      if(!File.Exists(Path.Combine(rootDir,"lt","engine.py")))throw new BtUnavailable("BT 引擎脚本缺失");

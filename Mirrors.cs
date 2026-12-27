@@ -7,8 +7,38 @@ using System.Windows.Forms;
 using System.Drawing;
 
 partial class App {
+ static string BtMirror(string value){
+  value=(value??"").Trim();
+  if(value=="")return "";
+  Uri u;
+  if(value.Length>4096||!WebAddress(value,out u)||value.Contains("\"")||value.Contains("\\")||u.Fragment!=""||u.AbsolutePath.EndsWith("/"))
+   throw new Exception("请填写同一文件的 HTTP(S) 直链，不含账号、密码或片段。");
+  return u.AbsoluteUri;
+ }
+ void BtMirrorOptions(Job job){
+  if(job.state!="暂停"&&job.state!="失败")throw new Exception("请暂停 BT 任务后设置镜像。");
+  var output=Path.Combine(Path.GetDirectoryName(job.path),job.id);
+  bool legacy=Directory.Exists(output)&&Directory.EnumerateFileSystemEntries(output).Any()&&!File.Exists(output+".fastgo.torrent");
+  if(!string.IsNullOrEmpty(job.btFiles)||legacy)throw new Exception("选文件或已有 aria2 分片的任务保留原引擎，不能添加 BT 镜像。");
+  using(var f=new Form{Text="FastGo · BT 辅助来源",ClientSize=new Size(605,300),Font=Font,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+   var box=new TextBox{Left=20,Top=54,Width=565,Text=job.mirrors==null?"":job.mirrors.FirstOrDefault()??""};
+   var multi=new CheckBox{Text="允许同一 IP 的多个 BT 节点（仅用于可信多端口来源）",Left=20,Top=187,Width=565,Height=42,Checked=job.btMultiPort};
+   f.Controls.Add(multi);
+   var save=new Button{Text="保存",Left=476,Top=245,Width=109,Height=36,DialogResult=DialogResult.OK};
+   f.Controls.AddRange(new Control[]{
+    new Label{Text="可选 · 同一文件的 HTTP(S) 直链（清空可移除）",Left=20,Top=20,Width=565},box,
+    new Label{Text="仅对全速模式的新任务或已有 LT 缓存的公开单文件种子生效。继续后会访问该地址，数据按种子分块校验。链接将保存在本地任务队列，请勿填写含敏感信息的地址。",Left=20,Top=99,Width=565,Height=86},save});
+   if(f.ShowDialog(this)!=DialogResult.OK)return;
+   string link=BtMirror(box.Text);
+   job.mirrors=link==""?null:new[]{link};
+   job.btMultiPort=multi.Checked;
+   if(link!=""||job.btMultiPort)job.useAriaForMagnet=false;
+   Save();
+  }
+ }
  void MirrorOptions(){
   var j=Selected().FirstOrDefault();
+  if(j!=null&&j.quality=="BT"){BtMirrorOptions(j);return;}
   if(j==null||j.quality!="文件"||(j.state!="暂停"&&j.state!="失败"))throw new Exception("请先暂停一个 HTTP 文件任务，或选择失败的文件。");
   if(File.Exists(Path.Combine(j.Temp,"version")))throw new Exception("请将旧版分段任务下载完成，或新建 2.0 任务。");
   using(var f=new Form{Text="FastGo · 镜像来源与文件校验",Icon=Icon,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(636,365),Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
@@ -48,3 +78,4 @@ public partial class Job {
   }
  }
 }
+

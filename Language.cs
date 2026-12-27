@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Collections.Generic;
@@ -6,7 +6,7 @@ using System.Collections.Generic;
 partial class App {
  static bool english;
  static readonly Dictionary<string,string> En=new Dictionary<string,string>{
-  {"飞速下载器   /   2.2.1","DOWNLOADS   /   2.2.1"},{"低占用","Eco"},{"全速","Full speed"},{"工具与设置","Settings"},
+  {"飞速下载器   /   2.2.7","DOWNLOADS   /   2.2.7"},{"低占用","Eco"},{"全速","Full speed"},{"工具与设置","Settings"},
   {"新建下载","New task"},{"批量分隔：换行、空格、逗号或分号","Split by line, space, comma or semicolon"},
   {"打开种子","Torrent"},{"剪贴板下载提示  ·  开","Clipboard  ·  On"},{"剪贴板下载提示  ·  关","Clipboard  ·  Off"},
   {"粘贴","Paste"},{"＋ 添加下载","＋ Add"},{"分段","Parts"},{"并行","Jobs"},{"保存到","Save to"},{"选择目录","Browse"},{"代理","Proxy"},
@@ -32,7 +32,7 @@ partial class App {
  }
  void SetLocale(){
   english=opts.English;
-  Text=english?"FastGo 2.2.1  ·  Download Manager":"FastGo 2.2.1  ·  飞速下载器";
+  Text=english?"FastGo 2.2.7  ·  Download Manager":"FastGo 2.2.7  ·  飞速下载器";
   foreach(ComboBox box in new[]{filter,mode}){
    box.FormattingEnabled=true;box.Format-=FormatOption;box.Format+=FormatOption;box.Refresh();
   }
