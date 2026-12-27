@@ -113,10 +113,15 @@ def main():
     def watch():
         nonlocal requested
         pending=b""
+        dropping=False
         try:
             while True:
                 chunk=os.read(0,256)
                 if not chunk:return
+                if dropping:
+                    _,end,chunk=chunk.partition(b"\n")
+                    if not end:continue
+                    dropping=False
                 pending+=chunk
                 while b"\n" in pending:
                     line,pending=pending.split(b"\n",1)
@@ -133,7 +138,9 @@ def main():
                     value=line.rstrip(b"\r")[6:]
                     if line.startswith(b"LIMIT ") and len(value)<=7 and value.isdigit() and int(value)<=1048576:
                         requested=int(value)
-                if len(pending)>64:return
+                if len(pending)>64:
+                    pending=b""
+                    dropping=True
         finally:
             stop.set()
     if not trial:threading.Thread(target=watch,daemon=True).start()
@@ -203,7 +210,7 @@ def main():
     endpoints=set(p.peers)
     multiport=2<=len(endpoints)<=4 and len({host for host,port in endpoints})==1
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.0","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.1","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
     if not trial and restore_pieces(resume,p,out):emit("resume","loaded")

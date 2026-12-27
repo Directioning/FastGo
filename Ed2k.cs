@@ -182,7 +182,7 @@ public partial class Job {
         // Only advance after reading and validating a contiguous part from the open file.
         long verifiedThrough;
         byte[] verifyBuffer;
-        void CheckPart(FileStream f,long from){
+        void CheckPart(FileStream f,long from,byte[] table){
             Check();
             if(from!=verifiedThrough)throw new InvalidDataException("分块校验顺序异常");
             int n=(int)Math.Min(Part,length-from);
@@ -193,7 +193,7 @@ public partial class Job {
                 if(read==0)throw new IOException("分块长度错误");
                 i+=read;
             }
-            if(!Digest(buf,n).SequenceEqual(hashes.Skip((int)(from/Part)*16).Take(16))){
+            if(!Digest(buf,n).SequenceEqual(table.Skip((int)(from/Part)*16).Take(16))){
                 f.SetLength(from);Progress(from);throw new InvalidDataException("分块校验失败，已丢弃损坏分块");
             }
             verifiedThrough=from+n;
@@ -204,11 +204,19 @@ public partial class Job {
                 var cached=File.ReadAllBytes(hashFile);
                 if(ValidSet(cached))hashes=cached;
             }
-            if(hashes==null&&f.Length!=0)f.SetLength(0);
+            if(hashes==null){
+                Progress(f.Length);
+                if(f.Length>0)Status("已有数据已保留，等待来源提供分块校验表");
+                return;
+            }
+            VerifyExisting(f,hashes);
+        }
+        void VerifyExisting(FileStream f,byte[] table){
+            verifiedThrough=0;
             Status("正在校验已有分块");
             for(long pos=0;pos<f.Length&&Math.Min(pos+Part,length)<=f.Length;pos+=Part){
                 Status("校验分块 "+(pos/Part+1)+" / "+((length+Part-1)/Part));
-                CheckPart(f,pos);
+                CheckPart(f,pos,table);
             }
             Progress(f.Length);
         }
@@ -446,7 +454,13 @@ public partial class Job {
                 if(p.op==0x52&&Same(p.data)&&p.data.Length>=18&&hashes==null){
                     byte[] set=p.data.Skip(18).ToArray();
                     if(BitConverter.ToUInt16(p.data,16)*16!=set.Length||!ValidSet(set))throw new InvalidDataException("分块列表校验失败");
-                    lock(sync)if(hashes==null){File.WriteAllBytes(hashFile,set);hashes=set;}
+                    lock(sync)if(hashes==null){
+                        // Publish the table only after existing complete parts pass verification.
+                        File.WriteAllBytes(hashFile,set);
+                        VerifyExisting(f,set);
+                        hashes=set;
+                        if(verifiedThrough==length){finished=true;return;}
+                    }
                 }
                 if(ready&&available!=null&&hashes!=null&&!requested){
                     requested=true;
@@ -502,7 +516,7 @@ public partial class Job {
                                 
                                 Progress(f.Length);
                                 if(f.Length%Part==0||f.Length==length){
-                                    try{CheckPart(f,f.Length-current.data.Length-current.start%Part);}
+                                    try{CheckPart(f,f.Length-current.data.Length-current.start%Part,hashes);}
                                     catch{window.Clear();throw;}
                                 }
                             }
@@ -614,7 +628,7 @@ public partial class Job {
                 Load(f);
                 int peers=0;
                 string last="";
-                if(f.Length<length){
+                if(f.Length<length||hashes==null){
                     int cap=Turbo?20:4;
                     var open=new ConcurrentQueue<Session>();
                     var first=Servers.First().Split(':');
@@ -691,6 +705,7 @@ public partial class Job {
                     }
                 }
                 finished=false;Check();
+                if(hashes==null&&f.Length>0)throw new IOException("未取得有效分块校验表，已有数据已保留，请稍后重试。");
                 if(f.Length!=length)throw new IOException((connected==0?"未能连接电驴服务器":peers==0?"未找到可直连的来源":"下载中断，进度已保留")+"。请稍后重试。"+last);
                 // Load verified existing parts and CheckPart verified each new part under FileShare.Read.
                 if(verifiedThrough!=length||f.Length!=length)throw new IOException("未通过文件校验");

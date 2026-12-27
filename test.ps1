@@ -1,4 +1,4 @@
-param([switch]$Long)
+﻿param([switch]$Long)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 if(!(Test-Path FastGo.exe)){throw 'Run build.cmd first'}
@@ -9,6 +9,10 @@ foreach($n in $cases){
  if($LASTEXITCODE){throw "Compile $n"}
  & ".\$n.exe"
  if($LASTEXITCODE){throw "Failed $n"}
+}
+foreach($case in 'missing','corrupt','complete'){
+ & .\LargeCheck.exe $case
+ if($LASTEXITCODE){throw "eD2k resume failed: $case"}
 }
 ./test-rate.ps1
 ./test-links.ps1

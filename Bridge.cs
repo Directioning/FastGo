@@ -23,9 +23,22 @@ partial class App {
  bool receiving;
  void Inbox(){
  if(receiving||!Directory.Exists(spool))return;
- foreach(var f in Directory.GetFiles(spool,"*.msg").Take(3)){
- if(DateTime.UtcNow-File.GetLastWriteTimeUtc(f)>TimeSpan.FromSeconds(14))continue;
+ string[] pending;
+ try{pending=Directory.GetFiles(spool,"*.msg");}
+ catch(IOException){return;}catch(UnauthorizedAccessException){return;}
+ int claimed=0;
+ foreach(var f in pending){
+ if(claimed>=3)break;
+ try{
+  var age=DateTime.UtcNow-File.GetLastWriteTimeUtc(f);
+  if(age>=TimeSpan.FromSeconds(30)){
+   Guid id;
+   if(Guid.TryParseExact(Path.GetFileNameWithoutExtension(f),"N",out id))File.Delete(f);
+   continue;
+  }
+ }catch(IOException){continue;}catch(UnauthorizedAccessException){continue;}
  string p=Path.ChangeExtension(f,".busy");try{File.Move(f,p);}catch{continue;}
+ claimed++;
  string oldText=links.Text;int oldMode=mode.SelectedIndex;int before=jobs.Count;bool ok=false;
  receiving=true;
  try{
@@ -42,7 +55,8 @@ partial class App {
  }
  if(!WebAddress(m.url,out u)||m.url.Length>16384||m.url.Contains("\"")||m.url.Contains("\\")||m.url.EndsWith("/.."))throw new IOException();
  links.Text=u.AbsoluteUri;mode.SelectedIndex=m.kind=="file"?1:2;
- Add();var j=jobs.Last();if(m.kind=="video"&&m.page!=null&&WebAddress(m.page,out u))j.sourcePage=u.AbsoluteUri;
+ Add();if(jobs.Count!=before+1)continue;
+ var j=jobs.Last();if(m.kind=="video"&&m.page!=null&&WebAddress(m.page,out u))j.sourcePage=u.AbsoluteUri;
  Save();ok=jobs.Count==before+1;
  RestoreMain();
  }catch{if(!ok&&jobs.Count>before){jobs.RemoveAt(before);Rebuild();}}

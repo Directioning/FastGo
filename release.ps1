@@ -32,7 +32,7 @@ $result=Start-Process -FilePath "$PWD\$exe" -ArgumentList @('--test-install',('"
 if($result.ExitCode){Get-Content "$dir\error.txt";throw 'Install check failed'}
 $target="$dir\Programs\FastGo-2.0\FastGo"
 if((Get-FileHash "$target\queue.json").Hash -ne (Get-FileHash "$migration\queue.json").Hash){throw 'Task migration failed'}
-if(!(Test-Path "$dir\Desktop\FastGo 2.3.lnk")){throw 'Shortcut missing'}
+if(!(Test-Path "$dir\Desktop\FastGo $(([version]$version).ToString(2)).lnk")){throw 'Shortcut missing'}
 foreach($file in $files){if((Get-FileHash -LiteralPath "$target\$file").Hash -ne (Get-FileHash -LiteralPath $file).Hash){throw "Bad hash $file"}}
 $probe='import ctypes,libtorrent,pathlib,sys; b=ctypes.create_unicode_buffer(2048); k=ctypes.windll.kernel32; k.GetModuleFileNameW(ctypes.c_void_p(ctypes.WinDLL("msvcp140.dll")._handle),b,len(b)); print(b.value); assert pathlib.Path(b.value).parent==pathlib.Path(sys.executable).parent'
 & "$target\lt\python.exe" -I -B -c $probe

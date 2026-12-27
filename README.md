@@ -2,21 +2,21 @@
 
 # FastGo 飞速下载器
 
-**2.3.0 · 暂停续传、异常恢复与带宽分配**
+**2.3.1 · 电驴续传数据保护与扩展投递修复**
 
-BT 下载时正常暂停，FastGo 会尝试记录已校验的分块。再次启动时会检查种子和本地文件，无法确认缓存有效时交回引擎校验。任务详情可查看各节点接收速度、往返延迟和请求队列。安装时可选关联空闲的 magnet 和 ed2k 链接，默认关闭。
+建议仍有未完成 eD2k 任务的用户在继续下载前升级。分块校验表丢失或损坏时，FastGo 保留临时数据，等待来源提供有效校验表，再验证已有完整分块。升级无法找回旧版已截断的内容。
 
-[升级、回退和已知限制](CHANGELOG.md) · [测试方法与结果](docs/validation-2.3.0.md) · [上一版公网数据](docs/wan-2.2.7.csv)
+[升级、回退和已知限制](CHANGELOG.md) · [2.3.0 测试方法与结果](docs/validation-2.3.0.md) · [上一版公网数据](docs/wan-2.2.7.csv)
 
 **一个把直链、BT、磁力和电驴任务放在同一队列里的 Windows 下载器。** 复制一批链接，可以先去重、勾选、改目录再开始。遇到下载慢，可以从详情里区分正在排队、缺少来源和传输速度低。
 
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4)](https://github.com/Directioning/FastGo/releases/tag/v2.3.0)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4)](https://github.com/Directioning/FastGo/releases/tag/v2.3.1)
 [![Release](https://img.shields.io/github/v/release/Directioning/FastGo)](https://github.com/Directioning/FastGo/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Directioning/FastGo/total)](https://github.com/Directioning/FastGo/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-176e55)](LICENSE)
 [English](docs/README.en.md)
 
-**[下载 FastGo 2.3.0 安装包](https://github.com/Directioning/FastGo/releases/download/v2.3.0/FastGo-2.3.0-Setup-x64.exe)**　·　[WAN 1.4 测速服务端](https://github.com/Directioning/FastGo/releases/download/v2.3.0/FastGo-WAN-1.4-Windows-x64.zip)　·　[全部版本与校验值](https://github.com/Directioning/FastGo/releases)　·　[反馈问题](https://github.com/Directioning/FastGo/issues)
+**[下载 FastGo 2.3.1 安装包](https://github.com/Directioning/FastGo/releases/download/v2.3.1/FastGo-2.3.1-Setup-x64.exe)**　·　[WAN 1.4 测速服务端](https://github.com/Directioning/FastGo/releases/download/v2.3.0/FastGo-WAN-1.4-Windows-x64.zip)　·　[全部版本与校验值](https://github.com/Directioning/FastGo/releases)　·　[反馈问题](https://github.com/Directioning/FastGo/issues)
 
 ![FastGo 2.2.0 下载队列，显示总速度、任务状态和剩余时间](docs/screenshots/main.png)
 
@@ -28,9 +28,9 @@ BT 下载时正常暂停，FastGo 会尝试记录已校验的分块。再次启�
 
 | 想做什么 | 下载哪个文件 | 使用方式 |
 | --- | --- | --- |
-| 日常下载或升级 | [FastGo-2.3.0-Setup-x64.exe](https://github.com/Directioning/FastGo/releases/download/v2.3.0/FastGo-2.3.0-Setup-x64.exe) · 157.8 MiB | 在下载电脑上运行，普通用户只需这一个文件 |
+| 日常下载或升级 | [FastGo-2.3.1-Setup-x64.exe](https://github.com/Directioning/FastGo/releases/download/v2.3.1/FastGo-2.3.1-Setup-x64.exe) · 157.8 MiB | 在下载电脑上运行，普通用户只需这一个文件 |
 | 用两台电脑测试传输速度 | [FastGo-WAN-1.4-Windows-x64.zip](https://github.com/Directioning/FastGo/releases/download/v2.3.0/FastGo-WAN-1.4-Windows-x64.zip) | 在提供带宽的一端解压，按包内说明启动 |
-| 修改或审阅代码 | [v2.3.0 源码](https://github.com/Directioning/FastGo/archive/refs/tags/v2.3.0.zip) | 需要自行编译和准备可选组件 |
+| 修改或审阅代码 | [v2.3.1 源码](https://github.com/Directioning/FastGo/archive/refs/tags/v2.3.1.zip) | 需要自行编译和准备可选组件 |
 
 系统要求为 Windows 10 / 11 x64、.NET Framework 4.8。使用 SFTP 还需 Windows OpenSSH 客户端。下载器正常使用无需开放测速端口。
 
@@ -38,13 +38,13 @@ BT 下载时正常暂停，FastGo 会尝试记录已校验的分块。再次启�
 
 ### 安装与升级
 
-1. 下载上表中的 EXE。可以在文件所在目录打开 PowerShell，执行下面的命令，将结果与 [发行页](https://github.com/Directioning/FastGo/releases/tag/v2.3.0) 的 SHA-256 对照。
+1. 下载上表中的 EXE。可以在文件所在目录打开 PowerShell，执行下面的命令，将结果与 [发行页](https://github.com/Directioning/FastGo/releases/tag/v2.3.1) 的 SHA-256 对照。
 2. 如果旧版正在运行，先暂停任务，再从右下角托盘菜单选择「退出 FastGo」。默认关闭主窗口会隐藏到托盘。
 3. 运行安装程序，根据需要选择桌面快捷方式和浏览器连接。若提示迁移旧记录，请确认目标目录。旧版与新版不要同时写入同一文件。
 4. 启动后检查任务列表和保存目录。升级时请保留原来的临时文件、分块目录及队列，确认任务可继续后再清理旧文件。
 
 ~~~powershell
-Get-FileHash .\FastGo-2.3.0-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\FastGo-2.3.1-Setup-x64.exe -Algorithm SHA256
 ~~~
 
 ### 添加一批下载
@@ -275,6 +275,7 @@ flowchart LR
 ## 许可证
 
 FastGo 自 2.2.7 起按 [GNU GPL 第 3 版](LICENSE)（GPL-3.0-only）发布。此前按 MIT 发布的代码保留[原许可声明](docs/LICENSE-MIT-legacy.txt)。第三方组件沿用各自许可。
+
 
 
 

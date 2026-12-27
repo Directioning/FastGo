@@ -85,7 +85,7 @@ partial class App {
   list.VirtualMode=true;
   list.RetrieveVirtualItem+=(s,e)=>e.Item=e.ItemIndex<view.Count?MakeItem(view[e.ItemIndex]):new ListViewItem(new string[6]);
   Shown+=(s,e)=>{if(!TestMode)tray.Visible=true;};
-  tray.Icon=Icon;tray.Text="FastGo 2.2 · 飞速下载器";
+  tray.Icon=Icon;tray.Text="FastGo "+typeof(App).Assembly.GetName().Version.ToString(3)+" · 飞速下载器";
   var menu=new ContextMenuStrip();
   menu.Items.Add("显示 FastGo",null,(s,e)=>RestoreMain());
   menu.Items.Add("暂停所有任务",null,(s,e)=>{foreach(var j in jobs)if(j.state!="定时")Pause(j);});

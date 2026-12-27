@@ -30,10 +30,14 @@ class FastGoHost {
  dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
  shell.ShellExecute(Path.Combine(Application.StartupPath,"FastGo.exe"),"",Application.StartupPath,"open",1);}
  }catch{Process.Start(Path.Combine(Application.StartupPath,"FastGo.exe"));}
- for(int n=0;n<160;n++){
+ for(int n=0;n<300;n++){
  if(File.Exists(p+".ok")||File.Exists(p+".no"))break;
  Thread.Sleep(100);}
- if(File.Exists(p+".msg"))try{File.Delete(p+".msg");}catch{}
+ // Race the receiver with an atomic rename. Never revoke a claimed job.
+ if(File.Exists(p+".msg")){
+  try{File.Move(p+".msg",p+".expired");File.Delete(p+".expired");}catch(IOException){}
+ }
+ for(int n=0;n<600&&File.Exists(p+".busy");n++)Thread.Sleep(100);
  ok=File.Exists(p+".ok");File.Delete(p+".ok");File.Delete(p+".no");
  }catch{}
  var output=new BinaryWriter(Console.OpenStandardOutput());var bytes=Encoding.UTF8.GetBytes(ok?"{\"ok\":true}":"{\"ok\":false}");output.Write(bytes.Length);output.Write(bytes);output.Flush();

@@ -118,6 +118,13 @@ class Perf {
    app.Location=new System.Drawing.Point(-12000,-12000);app.Show();
    var jobs=(List<Job>)type.GetField("jobs",Hidden).GetValue(app);
    var tick=type.GetMethod("Tick",Hidden);
+   Directory.CreateDirectory("inbox");
+   for(int i=0;i<4;i++)File.WriteAllText(Path.Combine("inbox",Guid.NewGuid().ToString("N")+".msg"),"{}");
+   var pending=Directory.GetFiles("inbox","*.msg");
+   for(int i=0;i<3;i++)File.SetLastWriteTimeUtc(pending[i],DateTime.UtcNow.AddMinutes(-2));
+   type.GetMethod("Inbox",Hidden).Invoke(app,null);
+   if(!File.Exists(Path.ChangeExtension(pending[3],".no")))throw new Exception("New message starved");
+   Console.WriteLine("PASS expired inbox messages cannot block fresh work");
    var row=type.GetMethod("Row",Hidden);
    foreach(int size in new[]{10,100,1000,10000}){
     while(jobs.Count<size){
