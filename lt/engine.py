@@ -108,6 +108,26 @@ def file_ranges(ti):
     return [(files.file_offset(i),files.file_offset(i)+files.file_size(i))
             for i in range(files.num_files())]
 
+def piece_hash_bytes(ti,piece):
+    """Return the torrent's 20-byte SHA-1 for a piece, or None.
+
+    The bundled libtorrent binding returns raw bytes from
+    hash_for_piece(); comparing str(bytes) against a hexdigest can
+    never match (Codex round-3 retest: every piece in a changed file
+    was cleared, partial never fired, correctness only held via the
+    full-check fallback). Accept raw bytes-like values and 40-char
+    hex strings from other bindings; anything else returns None so
+    the caller refuses the snapshot instead of trusting it.
+    """
+    value=ti.hash_for_piece(piece)
+    if isinstance(value,str):
+        try:value=bytes.fromhex(value.strip())
+        except ValueError:return None
+    else:
+        try:value=bytes(memoryview(value))
+        except (TypeError,ValueError):return None
+    return value if len(value)==20 else None
+
 def verify_snapshot_pieces(ti,root,ranges,have,changed):
     """Re-hash snapshot-verified pieces that overlap changed files.
 
@@ -164,7 +184,12 @@ def verify_snapshot_pieces(ti,root,ranges,have,changed):
                         remaining-=len(chunk)
                     if not ok:break
                 pos+=take
-            if not ok or digest.hexdigest()!=str(ti.hash_for_piece(piece)):
+            expected=piece_hash_bytes(ti,piece)
+            if expected is None:
+                # Unknown hash type from the binding: cannot verify,
+                # refuse the whole snapshot (full libtorrent check).
+                return False
+            if not ok or digest.digest()!=expected:
                 have[piece]=False
         return True
     except (OSError,RuntimeError,ValueError,AttributeError,OverflowError):

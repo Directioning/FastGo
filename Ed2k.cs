@@ -638,6 +638,12 @@ public partial class Job {
         // 每个待校验分块的数据来源与字节数，校验失败时据此归因。
         readonly Dictionary<long,Dictionary<Source,long>> partSources=new Dictionary<long,Dictionary<Source,long>>();
         readonly HashSet<IPAddress> bannedIps=new HashSet<IPAddress>();
+        // 可归因坏块按 IP 累计（与租约、归因、拉黑同粒度）：同 IP
+        // 轮换端口各供一轮坏块也要累计到封禁，不能靠换端口清零
+        // （Codex 第三轮复测反例）。每个可归因失败块对该 IP 只记
+        // 一次，同块多端口共同供应不重复计数。只对可归因（单一
+        // IP 供整块）的失败计数，混合块不记，NAT 误伤面不变。
+        readonly Dictionary<IPAddress,int> badPartsByIp=new Dictionary<IPAddress,int>();
         // 混合来源分块校验失败后登记的待隔离分块：下次重下该块时只允许
         // 一个来源供应（retryOwner，带租约防来源断开后死锁），使第二次
         // 失败可归因到单一来源。混合失败本身不累计处罚，避免误封好源。
@@ -775,14 +781,18 @@ public partial class Job {
                 retryOwner.Remove(partStart);
                 return;
             }
+            IPAddress ip=contributors.Keys.First().endpoint.Address;
+            int badCount;
+            badPartsByIp.TryGetValue(ip,out badCount);
+            badPartsByIp[ip]=++badCount;
             foreach(Source src in contributors.Keys){
-                src.badParts++;
+                src.badParts=badCount;
                 src.score-=1000000.0*src.badParts;
                 DateTime cooldown=DateTime.UtcNow.AddSeconds(60*src.badParts);
                 if(cooldown>src.after)src.after=cooldown;
                 if(src.badParts>=2){
                     src.banned=true;
-                    bannedIps.Add(src.endpoint.Address);
+                    bannedIps.Add(ip);
                 }
             }
         }

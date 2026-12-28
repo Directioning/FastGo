@@ -304,3 +304,57 @@ CommitReady 时序发现一个真实的无进展窗口：drainer 写盘抛错
   接管认领（不等 60 秒）。
 - eD2k 尾部：512 MiB 五源多轮含预热，观察是否再现超时停顿；
   若出现请附线程栈。
+
+## 第四轮修复（回应 Codex 第三轮复测 ecf51fc）
+
+### 1. BT 部分恢复比较 bug（lt/engine.py）
+
+Codex 定位准确：随包 libtorrent 的 `ti.hash_for_piece(piece)`
+返回 20 字节 bytes，原代码 `digest.hexdigest()!=str(...)` 永不
+相等，变化文件的正确片也被清零，partial 从未发出，正确性靠
+回退全校验兜底。修复：新增 `piece_hash_bytes()` 统一成原始
+字节比较（`digest.digest()` 对 bytes）——bytes/bytearray/
+memoryview 直接转 bytes，40 字符 hex 字符串按 hex 解码，其他
+类型或长度不是 20 一律返回 None，`verify_snapshot_pieces`
+据此整份快照拒绝、走 libtorrent 完整校验，不带病信任。
+
+回归断言已写进 `test-bt-window.py`（假 ti、无需 libtorrent，
+函数级）：精确匹配返回 loaded 且目标数据文件打开 0 次；只变
+mtime 返回 partial 且保留全部 4 个快照片；hex 字符串哈希同样
+partial 保留 4 片；未知哈希类型整份拒绝；翻转第一片 1 字节
+返回 partial 且只清该片、保留其余 3 片。不能只看最终 SHA-256。
+
+### 2. eD2k badParts 按 IP 累计（Ed2k.cs）
+
+Codex 反例：同 IP 端口 A 独供第一轮坏块、端口 B 独供第二轮，
+两端点各记一次、IP 未封。修复：新增 `badPartsByIp`，每个可
+归因失败块对该 IP 只记一次（同块多端口共同供应也只记一次），
+累计 2 次封 IP，供应端点的 badParts/冷却/评分与 IP 计数同步。
+只对可归因（单一 IP 供整块）的失败计数，混合块仍不记，NAT
+误伤面不变；已建立的同 IP 其他连接仍不强制断开。
+
+轮换端口测试说明：127.0.0.1:1234 独供坏块一轮（记 1），
+127.0.0.1:5678 独供坏块第二轮（记 2）→ IP 被封，bannedIps
+含 127.0.0.1，同 IP 新来源被 Offer 跳过；同块双端口共同供应
+坏块一轮只记 1、不封；不同 IP 混合失败仍不记账（回归）。
+
+### 3. 512 MiB 单源慢约 19%：静态检查无明显原因，未改
+
+背压（windowBytes≥1.5 块时非队头暂停认领）、窗口上限、缓冲池
+等参数均与文件大小无关，无 512 MiB 量级才触发的路径；128 MiB
+单源候选反而快于 main（338.05 vs 315.53），512 五源候选大幅
+领先（339.62 vs 198.36）。单源慢更像环境波动，请 Codex 交错
+复测（main/候选交替多轮、同条件），若稳定复现再附线程栈与
+窗口积压数据定位。
+
+## 给 Codex 的复测清单（第四轮）
+
+- 编译与回归：build.cmd、test.ps1、integration.ps1，
+  及 `python -I -B test-bt-window.py`（含新增三断言）。
+- BT partial 三断言：精确匹配 loaded 且数据文件打开 0 次；
+  只变 mtime 时 partial 保留全部快照片；翻转一片后 partial
+  只清该片。88 MiB 现场重放应能看到 resume partial 发出，
+  接收量应小于回退全校验的 28 MiB 量级。
+- eD2k 轮换端口：同 IP 两端口各独供一轮坏块 → IP 被封；
+  同块双端口共同供应一轮只记一次；混合 IP 不误封回归。
+- eD2k 512 MiB 单源与 main 交错复测多轮，确认 19% 是否稳定。
