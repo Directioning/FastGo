@@ -27,7 +27,11 @@ chrome.downloads.onCreated.addListener(async d=>{
  if(!/^https?:$/.test(u.protocol)||!/\.(zip|7z|tar|gz|rar|pdf|iso|mp4|webm|mkv|mp3|flac|gguf|safetensors)$/i.test(u.pathname))return;
  if(u.username||u.password||u.protocol==='http:'&&u.hostname==='localhost')return;
  await chrome.downloads.pause(d.id);paused=true;
- if(await sendJob('file',d.url,'')){
+ // 优先发送重定向后的 finalUrl（签名/CDN 直链），原始 URL 作回退。
+ // 桌面端协议只接收单个 url 字段，无需改协议；finalUrl 被拒或
+ // 桌面端无响应时再试原始 URL，仍失败则恢复浏览器下载。
+ const target=d.finalUrl||d.url;
+ if(await sendJob('file',target,'')||(target!==d.url&&await sendJob('file',d.url,''))){
  await chrome.downloads.cancel(d.id);paused=false
  }
  }catch{}finally{if(paused)try{await chrome.downloads.resume(d.id)}catch{}}

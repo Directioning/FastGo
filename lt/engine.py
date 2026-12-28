@@ -285,6 +285,10 @@ def main():
     previous={}
     active=0
     restore_retry=None
+    # 定期保存快速续传：强杀/断电后不必全量重校验。checkpoint() 内部
+    # 已是临时文件+fsync+原子替换，失败静默保留上一份。
+    last_checkpoint=start
+    checkpoint_done=None
     resets=0
     reset_after=start+25
     try:
@@ -411,6 +415,20 @@ def main():
                 tmp.write_bytes(lt.bencode({b"info":lt.bdecode(h.torrent_file().info_section())}))
                 os.replace(tmp,cache)
                 saved=True
+            # 每 60 秒或每新增 256 MiB 已校验数据保存一次快速续传。
+            # checkpoint 最多等 4 秒告警，放在进度上报前不影响暂停/退出
+            # 路径（finally 里仍会再保存一次最新状态）。
+            if not trial and s.has_metadata and not s.paused and not s.is_seeding:
+                if checkpoint_done is None:
+                    checkpoint_done=s.total_wanted_done
+                    last_checkpoint=now
+                elif (s.total_wanted_done>checkpoint_done
+                        and s.total_wanted_done<s.total_wanted
+                        and (now-last_checkpoint>=60
+                             or s.total_wanted_done-checkpoint_done>=256*1024*1024)):
+                    checkpoint(sess,h,resume,out)
+                    last_checkpoint=time.monotonic()
+                    checkpoint_done=s.total_wanted_done
             emit("progress",int(time.monotonic()-start),s.total_wanted_done,s.total_wanted,s.download_payload_rate,s.num_peers,s.num_seeds,s.total_payload_download,s.total_payload_upload,min(active,s.num_peers),breakdown,flush=True)
             if s.is_seeding and s.has_metadata:
                 if not trial:
