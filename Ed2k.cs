@@ -451,7 +451,7 @@ public partial class Job {
             lock(pool){
                 foreach(var ep in entries){
                     if(pool.Count>=(Turbo?100:36)||finished||job.stop)break;
-                    if(pool.ContainsKey(ep)||bannedIps.Contains(ep.Address))continue;
+                    if(pool.ContainsKey(ep)||bannedIps.ContainsKey(ep.Address))continue;
                     if(sx&&pool.Keys.Any(x=>x.Address.Equals(ep.Address))&&!IPAddress.IsLoopback(ep.Address))continue;
                     pool.Add(ep,new Source{session=session,endpoint=ep});
                     if(sx)exchanged++;
@@ -637,7 +637,10 @@ public partial class Job {
         long windowBytes;
         // 每个待校验分块的数据来源与字节数，校验失败时据此归因。
         readonly Dictionary<long,Dictionary<Source,long>> partSources=new Dictionary<long,Dictionary<Source,long>>();
-        readonly HashSet<IPAddress> bannedIps=new HashSet<IPAddress>();
+        // 封禁 IP 集合：Offer 与池内调度在 pool 锁内读，PenalizePart
+        // 在 sync 锁内写，普通 HashSet 并发读写不安全。用并发字典
+        // 当集合，避免引入 pool/sync 反向锁顺序（Codex 第四轮复核）。
+        readonly ConcurrentDictionary<IPAddress,byte> bannedIps=new ConcurrentDictionary<IPAddress,byte>();
         // 可归因坏块按 IP 累计（与租约、归因、拉黑同粒度）：同 IP
         // 轮换端口各供一轮坏块也要累计到封禁，不能靠换端口清零
         // （Codex 第三轮复测反例）。每个可归因失败块对该 IP 只记
@@ -792,7 +795,7 @@ public partial class Job {
                 if(cooldown>src.after)src.after=cooldown;
                 if(src.badParts>=2){
                     src.banned=true;
-                    bannedIps.Add(ip);
+                    bannedIps.TryAdd(ip,0);
                 }
             }
         }
@@ -1008,10 +1011,10 @@ public partial class Job {
                                 Source src;
                                 lock(pool){
                                     var now=DateTime.UtcNow;
-                                    src=pool.Values.Where(x=>!x.busy&&!x.banned&&x.attempts<3&&x.after<=now&&(job.bytes>=x.resumeAt))
+                                    src=pool.Values.Where(x=>!x.busy&&!x.banned&&!bannedIps.ContainsKey(x.endpoint.Address)&&x.attempts<3&&x.after<=now&&(job.bytes>=x.resumeAt))
                                         .OrderByDescending(x=>x.score).ThenBy(x=>x.attempts).FirstOrDefault();
                                     if(src==null){
-                                        if(!scanning&&!pool.Values.Any(x=>x.busy||(!x.banned&&x.attempts<3&&(job.bytes>=x.resumeAt))))return;
+                                        if(!scanning&&!pool.Values.Any(x=>x.busy||(!x.banned&&!bannedIps.ContainsKey(x.endpoint.Address)&&x.attempts<3&&(job.bytes>=x.resumeAt))))return;
                                         Monitor.Wait(pool,250);continue;
                                     }
                                     src.busy=true;src.resumeAt=0;src.attempts++;
@@ -1026,7 +1029,7 @@ public partial class Job {
                                         src.busy=false;src.waiting=false;Diagnostics();
                                         src.score=(src.useful-before)/Math.Max(1.0,elapsed.Elapsed.TotalSeconds)/src.attempts-1000000.0*src.badParts;
                                         if(src.useful>before&&src.badParts==0)Remember(src,src.score);
-                                        if(src.banned||(src.useful==before&&src.resumeAt==0))src.attempts=3;
+                                        if(src.banned||bannedIps.ContainsKey(src.endpoint.Address)||(src.useful==before&&src.resumeAt==0))src.attempts=3;
                                         else{
                                             // 不要覆盖坏块惩罚设置的冷却时间。
                                             DateTime retry=DateTime.UtcNow.AddSeconds(3*src.attempts);

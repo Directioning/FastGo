@@ -70,7 +70,9 @@ def counting_open(file, *args, **kwargs):
 g = {"hashlib": hashlib, "zlib": zlib, "open": counting_open}
 exec(compile(tree, str(path), "exec"), g)
 restore_pieces = g["restore_pieces"]
-data = b"0123456789abcdef"  # 4 pieces of 4 bytes
+data = b"0123456789abcdef0123"  # 5 pieces of 4 bytes; snapshot has 4 done, 1 pending
+# (a snapshot bitmap must mix 0 and 1: all-1 means finished, all-0
+# means nothing verified -- the engine refuses both, asserted below)
 class FakeFiles:
     def num_files(self): return 1
     def file_path(self, i): return "data.bin"
@@ -83,7 +85,7 @@ class FakeTi:
     hash_type = "bytes"
     def file_storage(self): return FakeFiles()
     def piece_length(self): return 4
-    def num_pieces(self): return 4
+    def num_pieces(self): return 5
     def info_hashes(self): return FakeHashes()
     def hash_for_piece(self, piece):
         digest = hashlib.sha1(data[piece*4:(piece+1)*4]).digest()
@@ -97,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     target = root / "data.bin"
     target.write_bytes(data)
     st = target.stat()
-    bits = "1111"
+    bits = "11110"
     snap = {"v": 2, "hash": "testhash",
             "files": [[len(data), st.st_ino, len(data), st.st_mtime_ns]],
             "pieces": bits, "crc": zlib.crc32(bits.encode("ascii"))}
@@ -107,16 +109,16 @@ with tempfile.TemporaryDirectory() as tmp:
     opens.clear()
     params = FakeParams(ti)
     assert restore_pieces(resume, params, root) == "loaded"
-    assert params.have_pieces == [True]*4
+    assert params.have_pieces == [True]*4+[False]
     assert not [o for o in opens if o.endswith("data.bin")], opens
     os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
     params = FakeParams(ti)
     assert restore_pieces(resume, params, root) == "partial"
-    assert params.have_pieces == [True]*4
+    assert params.have_pieces == [True]*4+[False]
     ti.hash_type = "hex"
     params = FakeParams(ti)
     assert restore_pieces(resume, params, root) == "partial"
-    assert params.have_pieces == [True]*4
+    assert params.have_pieces == [True]*4+[False]
     ti.hash_type = "unknown"
     assert restore_pieces(resume, FakeParams(ti), root) is False
     ti.hash_type = "bytes"
@@ -124,5 +126,14 @@ with tempfile.TemporaryDirectory() as tmp:
     target.write_bytes(bytes(broken))
     params = FakeParams(ti)
     assert restore_pieces(resume, params, root) == "partial"
-    assert params.have_pieces == [False, True, True, True]
-print("PASS BT snapshot restore loaded/partial/flipped-piece")
+    assert params.have_pieces == [False, True, True, True, False]
+    # Degenerate bitmaps are refused, not trusted: all-1 would claim a
+    # finished download from an unfinished snapshot, all-0 verifies
+    # nothing. Do not relax the engine to make fixtures pass.
+    for degenerate in ("11111", "00000"):
+        snap["pieces"] = degenerate
+        snap["crc"] = zlib.crc32(degenerate.encode("ascii"))
+        resume.write_text(json.dumps(snap), encoding="utf-8")
+        assert restore_pieces(resume, FakeParams(ti), root) is False
+print("PASS BT snapshot restore loaded/partial/flipped-piece/degenerate-bitmap")
+
