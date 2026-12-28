@@ -4,7 +4,7 @@ try:
 except (ImportError, OSError) as exc:
     print(str(exc), file=sys.stderr, flush=True)
     sys.exit(71)
-import time, pathlib, os, threading, json, zlib
+import time, pathlib, os, threading, json, zlib, hashlib
 wire=os.environ.pop("FASTGO_BT_PROTOCOL","")=="1"
 def emit(kind,*fields,flush=True):
     if wire:
@@ -108,6 +108,72 @@ def file_ranges(ti):
     return [(files.file_offset(i),files.file_offset(i)+files.file_size(i))
             for i in range(files.num_files())]
 
+def verify_snapshot_pieces(ti,root,ranges,have,changed):
+    """Re-hash snapshot-verified pieces that overlap changed files.
+
+    A periodic checkpoint is followed by more writes, so mtime/size
+    legitimately change; stat alone cannot distinguish our own writes
+    from an external same-length overwrite of an already verified
+    piece (Codex reproduced: flip one byte in a completed piece,
+    keep identity and length, engine reported 100% with a wrong
+    SHA-256). When a file's fingerprint differs from the snapshot,
+    every trusted piece overlapping it is checked against the
+    torrent's piece hash; mismatches are cleared so libtorrent
+    re-downloads them. Pieces in unchanged files stay trusted, and
+    an exact fingerprint match skips this entirely (fast loaded).
+    Reading back verified data is the accepted cost of a checkpoint
+    followed by more writes: still far cheaper than re-downloading.
+    Returns False if verification is impossible (caller must fall
+    back to libtorrent's full check rather than trust the bitmap).
+    """
+    files=ti.file_storage() if hasattr(ti,"file_storage") else ti.files()
+    plen=ti.piece_length()
+    total=sum(end-start for start,end in ranges)
+    handles={}
+    try:
+        for piece in range(ti.num_pieces()):
+            if not have[piece]:continue
+            lo=piece*plen
+            hi=min(lo+plen,total)
+            if not any(lo<ranges[i][1] and ranges[i][0]<hi for i in changed):
+                continue
+            digest=hashlib.sha1()
+            pos=lo
+            ok=True
+            while pos<hi:
+                index=next((i for i,(start,end) in enumerate(ranges)
+                            if start<=pos<end),None)
+                if index is None:
+                    ok=False;break
+                start,end=ranges[index]
+                take=min(hi,end)-pos
+                if hasattr(files,"pad_file") and files.pad_file(index):
+                    digest.update(b"\0"*take)
+                else:
+                    handle=handles.get(index)
+                    if handle is None:
+                        handle=open((root/files.file_path(index)).resolve(),"rb")
+                        handles[index]=handle
+                    handle.seek(pos-start)
+                    remaining=take
+                    while remaining>0:
+                        chunk=handle.read(min(1024*1024,remaining))
+                        if not chunk:
+                            ok=False;break
+                        digest.update(chunk)
+                        remaining-=len(chunk)
+                    if not ok:break
+                pos+=take
+            if not ok or digest.hexdigest()!=str(ti.hash_for_piece(piece)):
+                have[piece]=False
+        return True
+    except (OSError,RuntimeError,ValueError,AttributeError,OverflowError):
+        return False
+    finally:
+        for handle in handles.values():
+            try:handle.close()
+            except OSError:pass
+
 def restore_pieces(path,params,root):
     """Return 'loaded', 'partial' or False.
 
@@ -123,11 +189,13 @@ def restore_pieces(path,params,root):
     completed after the snapshot stay 0 in the bitmap, so libtorrent
     re-downloads/re-verifies that range instead of trusting it.
     Pieces overlapping a file whose identity changed are cleared.
-    Anything else falls back to libtorrent's full check. The residual
-    risk is a same-size, same-inode external overwrite of already
-    verified pieces between snapshot and restart; that cannot be
-    distinguished from our own writes by stat alone and is accepted
-    for personal use (documented in docs/muse-optimization-notes.md).
+    When a file's size/mtime differ from the snapshot (our own writes
+    after a checkpoint, or an external same-length overwrite -- stat
+    cannot tell them apart), trusted pieces overlapping that file
+    are re-hashed against the torrent piece hashes before being
+    believed; see verify_snapshot_pieces. Only an exact fingerprint
+    match trusts the bitmap without reading data back. Anything
+    else falls back to libtorrent's full check.
     """
     import json
     try:
@@ -148,6 +216,7 @@ def restore_pieces(path,params,root):
         if len(saved)!=len(ranges):return False
         current=fingerprint(ti,root)
         bad=set()
+        changed=set()
         exact=True
         for i,(entry,cur) in enumerate(zip(saved,current)):
             if entry is None:
@@ -160,6 +229,7 @@ def restore_pieces(path,params,root):
                 bad.add(i)
                 exact=False
             elif cur[0]!=snap_size or cur[1]!=mtime:
+                changed.add(i)
                 exact=False
         have=[x=="1" for x in bits]
         if bad:
@@ -174,6 +244,13 @@ def restore_pieces(path,params,root):
                     if lo<end and start<hi:
                         have[piece]=False
                         break
+        if changed and any(have):
+            # Fingerprint moved since the snapshot: do not trust the
+            # bitmap for pieces in changed files until their hashes
+            # check out. If we cannot verify, refuse the snapshot
+            # entirely and let libtorrent do its full check.
+            if not verify_snapshot_pieces(ti,root,ranges,have,changed):
+                return False
         if not any(have):return False
         params.have_pieces=have
         return "loaded" if exact and not bad else "partial"

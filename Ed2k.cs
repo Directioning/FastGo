@@ -590,8 +590,20 @@ public partial class Job {
                                 continue;
                             }
                             if(src.banned){Recycle(data);continue;}
+                            // 隔离分块的接受侧同样按 IP 把关：认领后租约
+                            // 被其他 IP 接管的在途数据直接丢弃，防止混合
+                            // 供应绕过 Claim 的单源隔离。
+                            long piecePart=piece.start/Part*Part;
+                            Tuple<IPAddress,DateTime> lease;
+                            if(failedParts.Contains(piecePart)
+                               &&retryOwner.TryGetValue(piecePart,out lease)
+                               &&lease.Item2>=DateTime.UtcNow
+                               &&!lease.Item1.Equals(src.endpoint.Address)){
+                                Recycle(data);continue;
+                            }
                             src.useful+=data.Length;piece.data=data;piece.from=src;accepted=true;
                             windowBytes+=data.Length;
+                            Monitor.PulseAll(sync);
                         }
                         // 写盘与分块校验由单个 drainer 推进，校验读盘+MD4 在锁外；
                         // 本来源不等待校验结果，立刻去认领下一块。
@@ -730,18 +742,25 @@ public partial class Job {
                 lock(sync){draining=false;Monitor.PulseAll(sync);}
             }
         }
-        // 坏块归因与处罚。分块级 MD4 无法定位是哪块 Piece 坏的：
-        // - 单一来源供应了该块全部新字节：可归因，记坏账，累计 2 次
-        //   拉黑。按实际供应比例判断而非固定半块字节数，小文件
-        //   （如 4,000,000 字节）全坏源供应同样能记账。
-        // - 混合来源：不累计处罚、不冷却好源，登记待隔离分块，下次
-        //   重下时由 Claim 限制为单一来源供应，第二次失败即可归因。
+        // 坏块归因与处罚。分块级 MD4 无法定位是哪块 Piece 坏的。
+        // 归因粒度统一为 IP，与隔离租约（retryOwner）、拉黑
+        // （bannedIps）一致：同一 IP 的多个端口视为同一来源，
+        // 否则隔离重试时同 IP 双端口供应会被判成混合、永远归因
+        // 不了（Codex 复测：127.0.0.1:1234 认领后 :5678 仍获准，
+        // 租约本身是 IP 粒度，但贡献计数原先是端点粒度）。
+        // - 单一 IP 供应了该块全部新字节：可归因，该 IP 的全部
+        //   供应端点记坏账，累计 2 次拉黑该 IP。按实际供应量
+        //   判断而非固定半块字节数，小文件（如 4,000,000 字节）
+        //   全坏源供应同样能记账。
+        // - 多个 IP 混合供应：不累计处罚、不冷却好源，登记待隔离
+        //   分块，下次重下时由 Claim 限制为单一 IP 供应，第二次
+        //   失败即可归因。
         // - 分块含本次会话前已有字节：不记账，避免冤枉新来源；
         //   截断重下后 loadedLength 已回退，隔离重试可正常归因。
-        // 拉黑范围：只封该 Source 端点与本任务内同 IP 的新来源
-        // （Offer 跳过 bannedIps）；已建立的同 IP 其他连接不强制断开，
-        // 避免误伤共享出口（NAT）后的其他用户，它们若供应坏块会
-        // 各自走归因流程。被封来源在途 Piece 在接受时会被丢弃。
+        // 拉黑范围：封该 IP 的供应端点与本任务内同 IP 的新来源
+        // （Offer 跳过 bannedIps）；已建立的同 IP 其他连接不强制
+        // 断开，避免误伤共享出口（NAT）后的其他用户，它们若供应
+        // 坏块会各自走归因流程。被封来源在途 Piece 在接受时丢弃。
         void PenalizePart(long partStart,Dictionary<Source,long> contributors){
             if(contributors==null||contributors.Count==0)return;
             long partLength=Math.Min(Part,length-partStart);
@@ -749,20 +768,22 @@ public partial class Job {
             foreach(var entry in contributors)
                 entry.Key.useful=Math.Max(0,entry.Key.useful-entry.Value);
             if(partStart<loadedLength)return;
-            if(contributors.Count>1||supplied<partLength){
-                // 混合供应或供应不完整（其余字节来源不明）：隔离重试。
+            var ips=new HashSet<IPAddress>(contributors.Keys.Select(x=>x.endpoint.Address));
+            if(ips.Count>1||supplied<partLength){
+                // 多 IP 混合供应或供应不完整（其余字节来源不明）：隔离重试。
                 failedParts.Add(partStart);
                 retryOwner.Remove(partStart);
                 return;
             }
-            Source src=contributors.Keys.First();
-            src.badParts++;
-            src.score-=1000000.0*src.badParts;
-            DateTime cooldown=DateTime.UtcNow.AddSeconds(60*src.badParts);
-            if(cooldown>src.after)src.after=cooldown;
-            if(src.badParts>=2){
-                src.banned=true;
-                bannedIps.Add(src.endpoint.Address);
+            foreach(Source src in contributors.Keys){
+                src.badParts++;
+                src.score-=1000000.0*src.badParts;
+                DateTime cooldown=DateTime.UtcNow.AddSeconds(60*src.badParts);
+                if(cooldown>src.after)src.after=cooldown;
+                if(src.badParts>=2){
+                    src.banned=true;
+                    bannedIps.Add(src.endpoint.Address);
+                }
             }
         }
         static bool Has(byte[] map,long offset){
@@ -787,7 +808,10 @@ public partial class Job {
                 headNote=null;
         }
         // 待隔离分块只允许一个来源供应，第二次失败才能归因。
-        // 租约 60 秒：供应者断开后其他来源可接管，避免死锁。
+        // 租约持有者是 IP（与贡献归因、拉黑同粒度）：同 IP 任意
+        // 端口视为同一来源可继续供应，其他 IP 一律拒绝。租约
+        // 60 秒：供应者断开后由 ReleaseRetryLease 释放或到期后
+        // 其他来源可接管，避免死锁。每次认领续租。
         bool CanClaim(Source src,long start){
             long partStart=start/Part*Part;
             if(!failedParts.Contains(partStart))return true;
@@ -801,6 +825,19 @@ public partial class Job {
                 return true;
             }
             return false;
+        }
+        // 来源断开时释放其 IP 持有的隔离租约（同 IP 还有其他活跃
+        // 连接时不释放，由它们继续供应）。调用方不得持有 pool 锁，
+        // 避免与 sync 锁顺序交叉。
+        void ReleaseRetryLease(IPAddress ip){
+            bool otherActive;
+            lock(pool)otherActive=pool.Values.Any(x=>x.busy&&x.endpoint.Address.Equals(ip));
+            if(otherActive)return;
+            lock(sync){
+                var mine=retryOwner.Where(x=>x.Value.Item1.Equals(ip)).Select(x=>x.Key).ToList();
+                foreach(long part in mine)retryOwner.Remove(part);
+                if(mine.Count>0)Monitor.PulseAll(sync);
+            }
         }
         Piece Claim(FileStream f,byte[] available,Source src){
             lock(sync){
@@ -851,6 +888,17 @@ public partial class Job {
                     var first=window.Values.First();
                     if(first.data==null&&first.owners==1&&Has(available,first.start)&&CanClaim(src,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
                         first.owners++;return first;
+                    }
+                    // 无进展兜底：窗口头已有数据但无人 draining（例如
+                    // 上一个 drainer 写盘抛错退出、其余来源都在 Claim
+                    // 里等，尾部又无新 Piece 可认领）时，由等待者自己
+                    // 推进写盘，避免整任务停摆。lock(sync) 可重入，
+                    // CommitReady 内部的锁与此处同线程；这条恢复路径
+                    // 会短暂持锁写盘，属罕见情况，换取必然进展。
+                    Piece headPiece;
+                    if(!draining&&window.TryGetValue(f.Length,out headPiece)&&headPiece.data!=null){
+                        CommitReady(f);
+                        continue;
                     }
                     Monitor.Wait(sync,50);
                 }
@@ -976,6 +1024,9 @@ public partial class Job {
                                         }
                                         Monitor.PulseAll(pool);
                                     }
+                                    // 断开即释放隔离租约（同 IP 无其他活跃
+                                    // 连接时），不必等 60 秒租约到期。
+                                    ReleaseRetryLease(src.endpoint.Address);
                                 }
                             }
                         });
