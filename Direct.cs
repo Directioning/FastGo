@@ -61,6 +61,10 @@ public partial class Job {
  // Only track unfilled intervals. Splits and writes use the same lock.
  sealed class SpanPart {
   public long At,End;
+  // 在途写入已预留到的位置：写盘在锁外进行，分片窃取不得切进预留区，
+  // 否则两个 Worker 会写重叠区间。At 只在写入完成并 Flush 后才推进，
+  // 因此续传位图永远不会声称在途数据已经落盘。
+  public long Reserved;
   public bool Busy;
   public SpanPart(long a,long end){At=a;End=end;}
  }
@@ -211,8 +215,11 @@ public partial class Job {
     output.Flush(false);handle=output.SafeFileHandle;
     remaining=j.gaps;
    }
-   // Freeze ranges and drain managed buffering under gate. The native barrier
-   // runs outside it. Concurrent writes can only make this map conservative.
+   // Freeze ranges under gate. Each worker Flushes its own stream before
+   // advancing At, so frozen ranges are already handed to the OS; the native
+   // barrier below then makes them durable before the map is published.
+   // Writes still in flight stay inside the frozen gaps, so the map remains
+   // conservative and can only re-download, never skip unwritten data.
    if(!FlushFileBuffers(handle))throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
    if(!j.canResume||(!j.stop&&remaining.Length==0))return;
    // Protect range offsets as well as the validator. FG2 remains readable on upgrade.
@@ -261,15 +268,22 @@ public partial class Job {
    }
    if(x==null){
     // Avoid re-requesting small tails and over-splitting before workers have started.
-    if(donor==null||elapsed.ElapsedMilliseconds<100||donor.End-donor.At<384*1024||todo.Count>=1024)return null;
-    long cut=donor.At+(donor.End-donor.At)/2;
+    // The donor may have a write in flight outside the lock; only the part
+    // beyond its reservation can be stolen.
+    long donorFrom=donor==null?0:Math.Max(donor.At,donor.Reserved);
+    if(donor==null||elapsed.ElapsedMilliseconds<100||donor.End-donorFrom<384*1024||todo.Count>=1024)return null;
+    long cut=donorFrom+(donor.End-donorFrom)/2;
     x=new SpanPart(cut,donor.End);donor.End=cut;todo.Insert(todo.IndexOf(donor)+1,x); // keep checkpoint ranges ordered
    }
    x.Busy=true;j.liveThreads=++active;j.httpPeakConnections=Math.Max(j.httpPeakConnections,active);return x;
   }
   void Worker(int worker){
    byte[] buf=null;
+   // 每个 Worker 独立句柄写盘，gate 只保护区间元数据，不再串行化磁盘 IO。
+   // 小缓冲使 64-128 KiB 的写入直达操作系统，写后 Flush 成本可忽略。
+   FileStream stream=null;
    try{
+    stream=new FileStream(output.Name,FileMode.Open,FileAccess.Write,FileShare.ReadWrite,8192);
    while(!j.stop){
     SpanPart part;
     lock(gate){
@@ -300,19 +314,37 @@ public partial class Job {
           if(want<=0)break;
           
           bool save=false;int n=j.ReadLimited(input,buf,want);if(j.stop)return;if(n==0)throw new EndOfStreamException();
+          long writeAt;
           lock(gate){
            if(aborted)return;
            n=(int)Math.Min(n,part.End-part.At);
            if(n<=0)break;
            if(awaitingFirstWrite){
+            // 首次写入前的一次性转换仍在锁内完成：先查空间、再预分配、
+            // 最后删旧位图，保证任何 Worker 都不会在文件定长之前写数据，
+            // 旧进度也不会在检查失败时被破坏。
             if(j.stop)return;
             CheckSpace(j.path,Math.Max(0,j.total-output.Length));
             if(output.Length!=j.total)output.SetLength(j.total);
             File.Delete(map+".new");File.Delete(map);
             awaitingFirstWrite=false;
            }
-           output.Position=part.At;output.Write(buf,0,n);
-           part.At+=n;j.chunks[worker]+=n;j.downloaded+=n;j.bytes+=n;
+           writeAt=part.At;
+           part.Reserved=writeAt+n;
+          }
+          try{
+           stream.Position=writeAt;
+           stream.Write(buf,0,n);
+           // At 推进前先把数据交给操作系统，Snapshot 冻结到的区间
+           // 因此一定已写入文件，位图语义保持保守。
+           stream.Flush(false);
+          }catch{
+           lock(gate){part.Reserved=0;}
+           throw;
+          }
+          lock(gate){
+           part.Reserved=0;
+           part.At=writeAt+n;j.chunks[worker]+=n;j.downloaded+=n;j.bytes+=n;
            if(j.canResume&&!saving&&elapsed.ElapsedMilliseconds-lastSave>=8000)save=saving=true;
            else if(elapsed.ElapsedMilliseconds-drawAt>=500)PublishGaps();
           }
@@ -336,7 +368,10 @@ public partial class Job {
      lock(gate){part.Busy=false;j.liveThreads=--active;j.phases[worker]="待命";Monitor.PulseAll(gate);}
     }
    }
-   }finally{ReturnTransferBuffer(buf);}
+   }finally{
+    if(stream!=null)stream.Dispose();
+    ReturnTransferBuffer(buf);
+   }
   }
   public void Run(){
    try{
@@ -404,7 +439,8 @@ public partial class Job {
      httpMode=threads<=1?"单分段设置":length<4*1048576?"小文件单连接":"自适应分段";
      total=length;string tag=Tag(probe);canResume=tag!="";
      probe.Close();probe=null;probeLease.Dispose();
-     using(var f=new FileStream(part,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.Read,65536)){
+     // FileShare.ReadWrite：分段 Worker 各自开句柄写同一 .part 文件。
+     using(var f=new FileStream(part,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.ReadWrite,65536)){
       new DirectPlan(this,tag,f).Run();
      }
     }
