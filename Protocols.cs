@@ -35,11 +35,20 @@ public partial class Job{
  var q=(FtpWebRequest)WebRequest.Create(b.Uri);q.Method=WebRequestMethods.Ftp.DownloadFile;
  q.EnableSsl=quality=="FTPS";q.Credentials=account;q.UsePassive=true;q.KeepAlive=false;q.Proxy=null;q.Timeout=20000;q.ReadWriteTimeout=20000;
  string temp=path+"."+id+".part";bytes=0;
- using(var r=(FtpWebResponse)q.GetResponse())using(var input=r.GetResponseStream())using(var output=File.Create(temp)){
- total=r.ContentLength;var buf=new byte[65536];int n;phases[0]="正在接收数据…";
+ using(var lease=new RequestLease(this)){
+ lease.Track(q);
+ using(var r=(FtpWebResponse)q.GetResponse())using(var input=r.GetResponseStream()){
+ if(stop)return;
+ total=r.ContentLength;
+ if(total>0)CheckSpace(path,Math.Max(0,total-(File.Exists(temp)?new FileInfo(temp).Length:0)));
+ using(var output=new FileStream(temp,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None)){
+ var buf=new byte[65536];int n;phases[0]="正在接收数据…";
  while(!stop&&(n=ReadLimited(input,buf,buf.Length))>0){
  output.Write(buf,0,n);bytes+=n;chunks[0]=bytes;downloaded+=n;info=total>0?((double)bytes/total).ToString("P1"):bytes/1024+" KB";}
- if(stop)return;if(total>=0&&total!=bytes)throw new IOException("FTP 长度不符");}
+ if(stop)return;if(total>=0&&total!=bytes)throw new IOException("FTP 长度不符");
+ output.SetLength(bytes);output.Flush(true);
+ }}}
+ if(stop)return;
  File.Move(temp,path);actual=path;
  }
  static string Q(string s){if(s.IndexOfAny(new[]{'"','\r','\n','\0'})>=0||s.EndsWith("\\"))throw new ArgumentException("非法参数");return "\""+s+"\"";}

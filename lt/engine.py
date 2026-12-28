@@ -11,6 +11,36 @@ def emit(kind,*fields,flush=True):
         print(json.dumps(dict(v=1,event=kind,fields=[str(x) for x in fields]),separators=(",",":")),flush=True)
     elif kind=="progress":print(*fields,flush=True)
     elif kind!="resume":print(kind,*fields,flush=True)
+class RequestWindow:
+    """Limit outstanding 16 KiB requests for a small swarm, not the transfer rate."""
+    def __init__(self,initial=1500):
+        self.cap=initial
+        self.lower=0
+
+    def for_peers(self,rows,eligible):
+        # A slow peer's RTT must not inflate a different peer's request budget.
+        if not eligible or len(rows)>4:
+            return self.update(0,0,False)
+        live=[row for row in rows if row[0]>0 and not row[5]]
+        if not live:
+            self.lower=0
+            return None
+        busiest=max(live,key=lambda row:row[0]*max(.333,4*row[3]/1000))
+        return self.update(busiest[0],busiest[3],True)
+
+    def update(self,rate,rtt,eligible):
+        # Allow at least 1/3 second of traffic or four round trips.
+        target=1500
+        if eligible:
+            blocks=rate*max(0.333,4*rtt/1000)/16384
+            target=next((n for n in (128,256,512,1024) if blocks<=n),1500)
+        self.lower=self.lower+1 if target<self.cap else 0
+        if target>self.cap or self.lower>=3:
+            self.cap=target
+            self.lower=0
+            return target
+        return None
+
 class FlowHealth:
     """Require a fast period on this connection before treating a trickle as a fault."""
     def __init__(self):
@@ -20,6 +50,17 @@ class FlowHealth:
 
         self.samples=[]
         self.cold=False
+
+    def trickle(self,now,payload):
+        # Tiny packets can keep last_progress moving while the flow has collapsed.
+        # Require three full low-rate intervals and reject an ongoing recovery.
+        if not self.fast or self.slow_since is None or now-self.slow_since<12:return False
+        def delta(seconds):
+            for t,b in reversed(self.samples):
+                if now-t>=seconds:return payload-b
+            return None
+        short,longer=delta(2),delta(12)
+        return longer is not None and 0<=longer<12*65536 and 0<=short<131072
 
     def update(self,now,payload,eligible):
         if not eligible or self.window is None or payload<self.window[1]:
@@ -201,19 +242,28 @@ def main():
     p.save_path=str(out)
     p.flags &= ~lt.torrent_flags.paused
     p.flags &= ~lt.torrent_flags.auto_managed
-    # Only prefer TCP for explicitly supplied private endpoints.
+    # Keep the LAN preference. Give explicit WAN seeds a short TCP head start.
     import ipaddress
     lan_ranges=tuple(map(ipaddress.ip_network, ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8","fc00::/7","::1/128")))
-    prefer_tcp=bool(p.peers) and all(any(ipaddress.ip_address(ip) in r for r in lan_ranges) for ip,port in p.peers)
+    lan_peers=bool(p.peers) and all(any(ipaddress.ip_address(ip) in r for r in lan_ranges) for ip,port in p.peers)
     # Multiple explicit endpoints may be separate seeds behind one NAT.
     # Keep the default for tracker-only swarms and repeated identical hints.
     endpoints=set(p.peers)
     multiport=2<=len(endpoints)<=4 and len({host for host,port in endpoints})==1
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.1","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    prefer_tcp=lan_peers or multiport or 1<=len(endpoints)<=4
+    tcp_head_start=4 if lan_peers else 1.5
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.25","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
     if not trial and restore_pieces(resume,p,out):emit("resume","loaded")
+    # Some builds cache the queue ceiling at handshake. Set it before adding
+    # explicit WAN sources. Keep the default ceiling for LAN and open swarms.
+    initial_cap=512 if prefer_tcp and not lan_peers and not limit else 1500
+    if initial_cap<1500:
+        sess.apply_settings({"max_out_request_queue":initial_cap,"request_queue_time":1})
+    # Multiport seeds can serve distinct blocks of the same piece near the tail.
+    if multiport:sess.apply_settings({"whole_pieces_threshold":0})
     h=sess.add_torrent(p)
     mirror=os.environ.pop("FASTGO_BT_MIRROR","")
     web_status=None
@@ -224,6 +274,8 @@ def main():
     last_progress=start
     retry_at=start+25
     health=FlowHealth()
+    window=RequestWindow(initial_cap)
+    quiet={}
     # Avoid counting handshakes and idle connections as data sources.
     sample_time=start
     names={}
@@ -266,10 +318,10 @@ def main():
                     if state!=web_status:
                         web_status=state
                         emit("WEB",state,flush=True)
-            if prefer_tcp and time.monotonic()-start>=4:
+            if prefer_tcp and time.monotonic()-start>=tcp_head_start:
                 sess.apply_settings({"enable_outgoing_utp":True})
                 if not s.num_peers:
-                    for ep in p.peers:h.connect_peer(ep)
+                    for ep in endpoints:h.connect_peer(ep)
                 prefer_tcp=False
             now=time.monotonic()
             if restore_retry is not None and (now>=restore_retry or s.total_payload_download>last_payload or limit):
@@ -279,6 +331,7 @@ def main():
                 previous={}
                 active=0
                 names={}
+                quiet={}
                 breakdown="-"
                 sample_time=now
                 sample_at=now
@@ -291,6 +344,7 @@ def main():
                 elapsed=max(.25,now-sample_time)
                 sample_time=now
                 names={key:names[key] for key in current if key in names and current[key]>=previous.get(key,0)}
+                quiet={k:quiet[k] for k in names if k in quiet}
                 rows=[]
                 for peer in stats:
                     key=peer.ip
@@ -299,8 +353,14 @@ def main():
                         serial+=1
                         names[key]=serial
                     total=current[key]
-                    speed=int(max(0,total-previous.get(key,0))/elapsed)
-                    rows.append((speed,total,names[key],max(0,peer.rtt),max(0,peer.download_queue_length),int(bool(peer.flags & lt.peer_info.remote_choked))))
+                    old=previous.get(key,0)
+                    speed=int((total-old if total>=old else total)/elapsed)
+                    if speed or key not in quiet:quiet[key]=now
+                    rows.append((speed,total,names[key],max(0,peer.rtt),max(0,peer.download_queue_length),int(bool(peer.flags & lt.peer_info.remote_choked)),int(now-quiet[key])))
+                if rows:
+                    cap=window.for_peers(rows,not limit and not mirror and s.has_metadata and not s.paused)
+                    if cap is not None:
+                        sess.apply_settings({"max_out_request_queue":cap,"request_queue_time":1 if cap<=512 else 3})
                 breakdown=";".join(",".join(map(str,row)) for row in sorted(sorted(rows,reverse=True)[:12],key=lambda row:row[2])) or "-"
                 previous=current
                 sample_at=now+1
@@ -313,7 +373,10 @@ def main():
             # Only reset a previously productive, unchoked single seed with
             # outstanding requests. Leave slow transfers and queued peers alone.
             cold=health.cold and resets==0
-            if (last_payload and (now-last_progress>=25 or degraded or cold) and now>=reset_after
+            stalled=health.fast and resets==0 and now-last_progress>=12 and now-start>=18
+            trickle=(resets==0 and now-start>=18 and s.total_wanted-s.total_wanted_done>4194304
+                     and health.trickle(now,s.total_payload_download))
+            if (last_payload and ((now-last_progress>=25 or degraded or cold) and now>=reset_after or stalled or trickle)
                     and resets<2 and s.num_peers==s.num_seeds==1 and not int(limit)
                     and s.has_metadata and not s.is_finished and not s.paused):
                 peers=h.get_peer_info()
@@ -322,6 +385,8 @@ def main():
                     if (peer.connection_type!=lt.peer_info.web_seed and peer.flags & lt.peer_info.outgoing_connection
                             and not peer.flags & lt.peer_info.remote_choked
                             and peer.download_queue_length>0 and peer.total_download>0
+                            and (not trickle or stalled or degraded or now-last_progress>=25
+                                 or (peer.rtt>=200 and peer.download_queue_length>=64))
                             and (now-last_progress>=25 or (cold and peer.download_queue_length>=2) or (peer.rtt>=200 and peer.download_queue_length>=32))):
                         endpoint=peer.ip
                         # One short retry window only after a confirmed unhealthy flow.

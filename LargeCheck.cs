@@ -20,7 +20,14 @@ class Simulation{
  Job.Turbo=true;var part=j.path+"."+j.id+".ed2k.part";string scenario=args.Length==0?"valid":args[0];
  prefix=scenario=="valid"?711112:scenario=="complete"?data.Length:10485760;
  File.WriteAllBytes(part,data.Take(prefix).ToArray());
- if(scenario=="valid")File.WriteAllBytes(part+".hashes",parts);
+ if(scenario=="valid"||scenario=="resume")File.WriteAllBytes(part+".hashes",parts);
+ if(scenario=="resume"){
+  var instance=Activator.CreateInstance(type,new object[]{j});
+  var hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+  j.phases=new string[1];j.chunks=new long[1];
+  using(var stream=File.OpenRead(part))type.GetMethod("Load",hidden).Invoke(instance,new object[]{stream});
+  type.GetMethod("RememberPrefix",hidden).Invoke(instance,null);
+ }
  if(scenario=="corrupt")File.WriteAllBytes(part+".hashes",new byte[32]);
  Console.Write(scenario+" ");var sw=Stopwatch.StartNew();j.Run();Console.WriteLine(j.state+" "+j.detail+" "+sw.ElapsedMilliseconds+"ms");if(!File.Exists(j.path)||!File.ReadAllBytes(j.path).SequenceEqual(data))return 1;File.Delete(j.path);return 0;}
 }

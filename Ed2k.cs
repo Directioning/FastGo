@@ -12,6 +12,16 @@ using System.Collections.Concurrent;
 using System.Threading.Tasks;
 
 public partial class Job {
+    // A hint belongs to a single in-memory task. It cannot authorize completion.
+    sealed class PrefixHint {
+        internal string path,url;
+        internal long bytes,write,created,verified;
+        internal bool Matches(FileInfo file,Job j){
+            return path==file.FullName&&url==j.url&&bytes==file.Length&&
+                write==file.LastWriteTimeUtc.Ticks&&created==file.CreationTimeUtc.Ticks;
+        }
+    }
+    PrefixHint resumeHint;
     internal volatile string edDiagnostics;
     // eD2k TCP server discovery and direct peer transfer. No listeners or uploads.
     sealed class Donkey {
@@ -177,10 +187,33 @@ public partial class Job {
             }
         }
         bool ValidSet(byte[] data){
-            return data.Length==(length/Part+1)*16&&Digest(data,data.Length).SequenceEqual(key);
+            if(data.Length==(length/Part+1)*16)return Digest(data,data.Length).SequenceEqual(key);
+            // Some peers omit the terminal empty part. Only accept a table bound to this file ID.
+            if(length<Part||length%Part!=0||data.Length!=length/Part*16)return false;
+            if(data.Length==16?data.SequenceEqual(key):Digest(data,data.Length).SequenceEqual(key))return true;
+            var full=data.Concat(Digest(new byte[0],0)).ToArray();
+            return Digest(full,full.Length).SequenceEqual(key);
         }
         // Only advance after reading and validating a contiguous part from the open file.
-        long verifiedThrough;
+        long verifiedThrough,deferred;
+        void RememberPrefix(){
+            job.resumeHint=null;
+            if(verifiedThrough<Part||verifiedThrough>=length)return;
+            try{
+                var file=new FileInfo(partial);
+                if(!file.Exists||file.Length<verifiedThrough||file.Length>=length)return;
+                job.resumeHint=new PrefixHint{path=file.FullName,url=job.url,bytes=file.Length,
+                    write=file.LastWriteTimeUtc.Ticks,created=file.CreationTimeUtc.Ticks,verified=verifiedThrough};
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        void VerifyDeferred(FileStream f){
+            if(deferred==0)return;
+            long end=verifiedThrough;
+            verifiedThrough=0;
+            Status("正在复核续传分块");
+            while(verifiedThrough<deferred)CheckPart(f,verifiedThrough,hashes);
+            verifiedThrough=end;deferred=0;
+        }
         byte[] verifyBuffer;
         void CheckPart(FileStream f,long from,byte[] table){
             Check();
@@ -212,9 +245,16 @@ public partial class Job {
             VerifyExisting(f,hashes);
         }
         void VerifyExisting(FileStream f,byte[] table){
-            verifiedThrough=0;
+            verifiedThrough=deferred=0;
+            var hint=job.resumeHint;
+            job.resumeHint=null;
+            if(hint!=null&&hint.verified%Part==0&&hint.verified<=f.Length&&f.Length<length){
+                try{
+                    if(hint.Matches(new FileInfo(partial),job))verifiedThrough=deferred=hint.verified;
+                }catch(IOException){}catch(UnauthorizedAccessException){}
+            }
             Status("正在校验已有分块");
-            for(long pos=0;pos<f.Length&&Math.Min(pos+Part,length)<=f.Length;pos+=Part){
+            for(long pos=verifiedThrough;pos<f.Length&&Math.Min(pos+Part,length)<=f.Length;pos+=Part){
                 Status("校验分块 "+(pos/Part+1)+" / "+((length+Part-1)/Part));
                 CheckPart(f,pos,table);
             }
@@ -624,7 +664,9 @@ public partial class Job {
         public void Run(){
             job.total=length;job.actual=null;job.canResume=true;job.chunks=new long[1];job.phases=new string[1];
             if(File.Exists(job.path))throw new IOException("目标文件已存在");
+            try{
             using(var f=new FileStream(partial,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.Read)){
+                CheckSpace(job.path,Math.Max(0,length-f.Length));
                 Load(f);
                 int peers=0;
                 string last="";
@@ -707,8 +749,12 @@ public partial class Job {
                 finished=false;Check();
                 if(hashes==null&&f.Length>0)throw new IOException("未取得有效分块校验表，已有数据已保留，请稍后重试。");
                 if(f.Length!=length)throw new IOException((connected==0?"未能连接电驴服务器":peers==0?"未找到可直连的来源":"下载中断，进度已保留")+"。请稍后重试。"+last);
-                // Load verified existing parts and CheckPart verified each new part under FileShare.Read.
+                // Metadata is only a scheduling hint. Re-read every deferred byte before finishing.
+                VerifyDeferred(f);
                 if(verifiedThrough!=length||f.Length!=length)throw new IOException("未通过文件校验");
+            }
+            }finally{
+                if(job.stop)RememberPrefix();else job.resumeHint=null;
             }
             Check();
             File.Move(partial,job.path);job.actual=job.path;

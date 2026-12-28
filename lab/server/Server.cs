@@ -9,7 +9,7 @@ using System.IO.Compression;
 using System.Diagnostics;
 using System.Reflection;
 using System.Threading.Tasks;
-[assembly:AssemblyVersion("1.4.0.0")]
+[assembly:AssemblyVersion("1.5.0.0")]
 [assembly:AssemblyProduct("FastGo Benchmark Server")]
 class Server:Form{
  static string root;
@@ -58,7 +58,7 @@ class Server:Form{
  }
  Server(){
   Font=new Font("Microsoft YaHei UI",9.5f);AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-  Text="FastGo · 公网测速服务 1.4";ClientSize=new Size(800,610);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
+  Text="FastGo · 公网测速服务 1.5";ClientSize=new Size(800,610);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
   BackColor=Color.FromArgb(244,247,253);ForeColor=ink;Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   var title=Put(new Label{Text="    FastGo    /    公网测速服务      ·      WAN",BackColor=ink,ForeColor=Color.White,Font=new Font(Font.FontFamily,15,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft},0,0,800,68);
   L("服务端网卡地址",24,83,210);L("客户端出口公网 IPv4",257,83,200);L("测试大小 (MiB)",480,83,140);
@@ -111,6 +111,7 @@ class Server:Form{
   }catch(Exception ex){Shutdown();status.Text=ex.Message;}
  }
 }
+
 
 
 

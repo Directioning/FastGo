@@ -67,13 +67,13 @@ partial class App {
  item(armed?"取消自动关机":"当前队列全部完成后关机",()=>{
  if(armed){armed=false;deadline=DateTime.MaxValue;return;}
  if(jobs.Any(j=>j.state=="暂停"||j.state=="失败"))throw new Exception("请先处理暂停或失败的任务");if(!jobs.Any(j=>j.state=="排队"||j.state=="下载中"||j.state=="定时"))throw new Exception("请先添加下载任务");
- if(MessageBox.Show(this,"全部任务成功后将倒计时 60 秒关机。请先保存其他工作。点击红色提示可取消。","仅本次生效",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes){working=true;armed=true;}});
+ if(MessageBox.Show(this,Tr("全部任务成功后将倒计时 60 秒关机。请先保存其他工作。点击红色提示可取消。"),Tr("仅本次生效"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes){working=true;armed=true;}});
  item("安装 / 检查 BT 组件",InstallBT);
  item("查看当前安装目录",()=>Process.Start("explorer.exe","\""+Application.StartupPath+"\""));
  item("退出 FastGo",()=>{quitting=true;Close();});
  menu.Closed+=(s,e)=>BeginInvoke(new Action(()=>menu.Dispose()));menu.Show(toolsButton,0,toolsButton.Height);}
  async void InstallBT(){
- try{await Task.Run(()=>Job.InstallEngine());MessageBox.Show("aria2 已就绪");}catch(Exception ex){MessageBox.Show(ex.Message);}}
+ try{await Task.Run(()=>Job.InstallEngine());MessageBox.Show(Tr("aria2 已就绪"));}catch(Exception ex){MessageBox.Show(Tr(ex.Message));}}
  DateTime PickTime(){
  using(var f=new Form{Text="本地时间 · 到点时请保持程序运行",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(385,120),Font=Font}){
  var d=new DateTimePicker{Left=18,Top=16,Width=344,Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd HH:mm:ss",Value=DateTime.Now.AddMinutes(10)};
@@ -90,7 +90,7 @@ partial class App {
  void ReplaceLink(){
  var j=Selected().FirstOrDefault();if(j==null||j.quality=="eD2k"||j.External||j.state=="下载中"||j.state=="完成")throw new Exception("请选择一个暂停或失败的网页 / 文件任务");
  string s=Clipboard.GetText().Trim();Uri u;if(!WebAddress(s,out u))throw new Exception("请先复制新的 HTTP(S) 地址");
- if(MessageBox.Show(this,"使用剪贴板中的地址重新下载？旧分段将保留，不与新地址混用。\n"+u.Host,"更新地址",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+ if(MessageBox.Show(this,Tr("使用剪贴板中的地址重新下载？旧分段将保留，不与新地址混用。\n")+u.Host,Tr("更新地址"),MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
  j.url=u.AbsoluteUri;j.mirrors=null;j.expected=null;j.sourcePage=null;j.id=Guid.NewGuid().ToString("N");j.bytes=j.total=0;j.startTicks=0;j.state="排队";Save();}
  static bool WebAddress(string link,out Uri u){return Uri.TryCreate(link,UriKind.Absolute,out u)&&(u.Scheme=="https"||u.Scheme=="http")&&u.UserInfo==""&&!link.Any(Char.IsControl);}
  bool Extra(string raw){
@@ -108,7 +108,7 @@ partial class App {
  if(magnet&&!Regex.IsMatch(raw,@"[?&]xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})(&|$)",RegexOptions.IgnoreCase))throw new Exception("需要有效的 BT v1 磁力链接");
  if(torrent&&!File.Exists(raw))throw new Exception("种子文件不存在");
  if(!remote&&!btApproved){
- if(MessageBox.Show(this,"无 Tracker 的磁力链接会使用公共 Tracker。BT 下载会向其他节点公开 IP，并在下载时上传数据。完成后停止做种。全速磁力任务使用 libtorrent，其他任务使用 aria2。继续吗？","BT 下载",MessageBoxButtons.YesNo)!=DialogResult.Yes)throw new Exception("已取消 BT 任务");btApproved=true;}
+ if(MessageBox.Show(this,Tr("无 Tracker 的磁力链接会使用公共 Tracker。BT 下载会向其他节点公开 IP，并在下载时上传数据。完成后停止做种。全速磁力任务使用 libtorrent，其他任务使用 aria2。继续吗？"),Tr("BT 下载"),MessageBoxButtons.YesNo)!=DialogResult.Yes)throw new Exception("已取消 BT 任务");btApproved=true;}
  var j=new Job{url=raw,threads=(int)threads.Value,quality=remote?u.Scheme.ToUpperInvariant():"BT"};
  string n="磁力任务 "+j.id.Substring(0,8);
  if(magnet){j.RestoreLinkSize();var m=Regex.Match(raw,@"[?&]dn=([^&]+)");if(m.Success)n=Uri.UnescapeDataString(m.Groups[1].Value);}
@@ -119,7 +119,7 @@ partial class App {
  n=Uri.UnescapeDataString(u.Segments.Last());
  if(u.Scheme!="sftp")j.account=Account();}
  foreach(char ch in Path.GetInvalidFileNameChars())n=n.Replace(ch,'_');
- n=n.Trim(' ','.');if(n.Length>110)n=n.Substring(0,110);
+ n=n.Trim(' ','.');n=ShortFileName(n);
  if(n==""||Regex.IsMatch(n,@"^(con|aux|prn|nul|lpt\d|com\d)(\.|$)",RegexOptions.IgnoreCase))n="file-"+j.id;
  j.path=Path.Combine(Path.GetFullPath(folder.Text),j.quality,n);
  if(File.Exists(j.path)||jobs.Any(x=>x.path.Equals(j.path,StringComparison.OrdinalIgnoreCase)))j.path=Path.Combine(Path.GetDirectoryName(j.path),j.id.Substring(0,6)+"-"+n);
@@ -127,7 +127,7 @@ partial class App {
  bool btApproved,muleApproved;
  void ConfirmEd(){
  if(muleApproved)return;
- if(MessageBox.Show(this,"FastGo 将连接电驴服务器查询来源，并直接从资源节点下载。服务器和节点可看到你的 IP 和文件标识。本功能不上传文件，不使用代理框。是否继续？","电驴下载",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
+ if(MessageBox.Show(this,Tr("FastGo 将连接电驴服务器查询来源，并直接从资源节点下载。服务器和节点可看到你的 IP 和文件标识。本功能不上传文件，不使用代理框。是否继续？"),Tr("电驴下载"),MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
  throw new Exception("已取消电驴任务");
  muleApproved=true;
  }
@@ -198,7 +198,7 @@ partial class App {
  }
  void RetryFailed(){
   var failed=jobs.Where(j=>j.state=="失败"&&!j.remove).ToArray();
-  if(failed.Length==0){MessageBox.Show(this,"没有需要重试的失败任务。","FastGo");return;}
+  if(failed.Length==0){MessageBox.Show(this,Tr("没有需要重试的失败任务。"),"FastGo");return;}
   if(failed.Any(j=>j.quality=="eD2k"))ConfirmEd();
   foreach(var j in failed)j.state="排队";
   Save();

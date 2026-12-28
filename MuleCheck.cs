@@ -14,6 +14,17 @@ class Simulation{
  }}}catch(IOException){}}){IsBackground=true}.Start();}
  static int Main(){new Random(2).NextBytes(data);var type=typeof(Job).GetNestedType("Donkey",BindingFlags.NonPublic);var flags=BindingFlags.Static|BindingFlags.NonPublic;
  key=(byte[])type.GetMethod("Digest",flags).Invoke(null,new object[]{data,data.Length});var servers=(string[])type.GetField("Servers",flags).GetValue(null);
+ Func<byte[],byte[]> digest=x=>(byte[])type.GetMethod("Digest",flags).Invoke(null,new object[]{x,x.Length});
+ var compact=key.Concat(key).ToArray();
+ var full=compact.Concat(digest(new byte[0])).ToArray();
+ foreach(var id in new[]{digest(compact),digest(full)}){
+  var fixture=new Job{url="ed2k://|file|boundary.bin|19456000|"+BitConverter.ToString(id).Replace("-","")+"|/",path="boundary.bin"};
+  var client=Activator.CreateInstance(type,new object[]{fixture});
+  Func<byte[],bool> valid=x=>(bool)type.GetMethod("ValidSet",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(client,new object[]{x});
+  var bad=(byte[])compact.Clone();bad[0]^=1;
+  if(!valid(compact)||valid(bad)||valid(key)||valid(full)!=id.SequenceEqual(digest(full)))throw new Exception("Boundary hash set");
+ }
+ Console.WriteLine("PASS exact part boundary");
  var h=Listen();var a=Listen();var b=Listen();for(int i=0;i<servers.Length;i++)servers[i]="127.0.0.1:"+Port(h);
  Server(h,true,0,Port(a),Port(b));Server(a,false,170,0,0);Server(b,false,12,0,0);
  var j=new Job{url="ed2k://|file|example.bin|"+data.Length+"|"+BitConverter.ToString(key).Replace("-","")+"|/",quality="eD2k",path=Path.GetFullPath(Guid.NewGuid()+".bin")};

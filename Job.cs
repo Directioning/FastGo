@@ -7,6 +7,12 @@ using System.Threading;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 public partial class Job {
+ internal Job QueueSnapshot(){
+  var copy=(Job)MemberwiseClone();
+  if(copy.mirrors!=null)copy.mirrors=(string[])copy.mirrors.Clone();
+  copy.inflight=null;copy.resumeHint=null;copy.account=null;copy.chunks=null;copy.phases=null;copy.gaps=null;copy.btSources=null;
+  return copy;
+ }
  public double peakBps,minBps,sampledSeconds,sampledBytes;
  bool flowing;
  public string SpeedStats(){
@@ -118,26 +124,62 @@ public partial class Job {
  readonly object pauseGate=new object();
  [System.Web.Script.Serialization.ScriptIgnore] public bool stop {
   get{return stopping;}
-  set{lock(pauseGate){stopping=value;if(value)Monitor.PulseAll(pauseGate);}}
+  set{
+   WebRequest[] cancel=null;
+   lock(pauseGate){
+    stopping=value;
+    if(value){
+     Monitor.PulseAll(pauseGate);
+     if(inflight!=null)cancel=inflight.ToArray();
+    }
+   }
+   // Abort only this generation's requests. No network callbacks under pauseGate.
+   if(cancel!=null)foreach(var request in cancel)ThreadPool.QueueUserWorkItem(AbortRequest,request);
+  }
+ }
+ System.Collections.Generic.HashSet<WebRequest> inflight;
+ static void AbortRequest(object state){
+  try{((WebRequest)state).Abort();}catch(Exception ex){Trace.WriteLine(ex.GetType().Name);}
+ }
+ sealed class RequestLease:IDisposable {
+  readonly Job owner;
+  WebRequest current;
+  public RequestLease(Job job){owner=job;}
+  public void Track(WebRequest request){
+   lock(owner.pauseGate){
+    if(owner.stop)throw new OperationCanceledException();
+    if(owner.inflight==null)owner.inflight=new System.Collections.Generic.HashSet<WebRequest>();
+    if(current!=null)owner.inflight.Remove(current);
+    owner.inflight.Add(request);current=request;
+   }
+  }
+  public void Dispose(){
+   lock(owner.pauseGate){
+    if(current!=null)owner.inflight.Remove(current);
+    current=null;
+   }
+  }
  }
  void WaitForBudget(int ms){lock(pauseGate){if(!stopping)Monitor.Wait(pauseGate,ms);}}
  [NonSerialized] public long bytes,total;
  public string Temp {get{return path+"."+id+".parts";}}
- HttpWebResponse Open(long a,long b,string source=null){
+ HttpWebResponse Open(RequestLease lease,long a,long b,string source=null){
  var q=(HttpWebRequest)WebRequest.Create(source??url);
- q.UserAgent="FastGo/2.3.1"; q.Timeout=15000;q.ReadWriteTimeout=20000;
+ q.UserAgent="FastGo/2.3.25"; q.Timeout=15000;q.ReadWriteTimeout=20000;
  if(!string.IsNullOrEmpty(proxy))q.Proxy=new WebProxy(proxy);
  if(a>=0)q.AddRange(a,b);
+ lease.Track(q);
  return (HttpWebResponse)q.GetResponse();
  }
  string Tag(HttpWebResponse r){var e=r.Headers["ETag"];return e!=null&&!e.StartsWith("W/")?e:r.Headers["Last-Modified"]??"";}
  void LegacyDownload(){
  long size=-1;string tag="";
- try{using(var r=Open(0,0)){
+ try{using(var lease=new RequestLease(this))using(var r=Open(lease,0,0)){
  var h=r.Headers["Content-Range"]??"";
  if((int)r.StatusCode==206&&h.StartsWith("bytes 0-0/"))size=long.Parse(h.Split('/')[1]);
  tag=Tag(r);
  }}catch(WebException e){if(e.Response==null)throw;e.Response.Close();}
+ if(stop)return;
  Directory.CreateDirectory(Temp);
  int count=size>0?(int)Math.Min(threads,1+(size-1)/262144):1;
  string key=Temp+"\\version",v=size+"|"+tag+"|"+count;
@@ -156,7 +198,7 @@ public partial class Job {
  try{
  if(size<=0){Interlocked.Add(ref bytes,-f.Length);f.SetLength(0);f.Position=0;}
  phases[i]=k==0?"正在连接…":"正在重试…";long pos=start+f.Length;
- using(var r=Open(size>0?pos:-1,end)){
+ using(var lease=new RequestLease(this))using(var r=Open(lease,size>0?pos:-1,end)){
  if(size>0&&((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+pos+"-"+end+"/"+size||Tag(r)!=tag))throw new IOException("分段响应或文件版本变化");
  if(size<=0){if((int)r.StatusCode!=200)throw new IOException("响应不完整");total=r.ContentLength;}
  using(var s=r.GetResponseStream()){

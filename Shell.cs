@@ -35,8 +35,11 @@ partial class App {
   AtomicSave(profilePath,json.Serialize(opts));
  }
  static void AtomicSave(string name,string data){
-  File.WriteAllText(name+".new",data);
-  if(File.Exists(name))File.Replace(name+".new",name,null);else File.Move(name+".new",name);
+  string pending=name+"."+Guid.NewGuid().ToString("N")+".new";
+  WriteDurable(pending,data);
+  try{
+   if(File.Exists(name))File.Replace(pending,name,name+".bak");else File.Move(pending,name);
+  }finally{if(File.Exists(pending))File.Delete(pending);}
  }
  void Profile(bool turbo){
   Job.Turbo=turbo;profileChange=true;
@@ -58,7 +61,13 @@ partial class App {
   Put(p,x,23,w,36);p.Anchor=AnchorStyles.Top|AnchorStyles.Right;
  }
  void InitShell(){
-  if(File.Exists(profilePath))try{opts=json.Deserialize<Prefs>(File.ReadAllText(profilePath))??new Prefs();}catch{opts=new Prefs();}
+  foreach(string file in new[]{profilePath,profilePath+".bak"}){
+   if(!File.Exists(file))continue;
+   try{
+    var loaded=json.Deserialize<Prefs>(File.ReadAllText(file));
+    if(loaded!=null){opts=loaded;break;}
+   }catch(Exception ex){Trace.WriteLine(ex.GetType().Name);}
+  }
   Job.Turbo=opts.Full;Job.GlobalKB=Math.Max(0,Math.Min(1048576,opts.Limit));
   if(!string.IsNullOrWhiteSpace(opts.Folder))folder.Text=opts.Folder;
   threads.Value=Math.Min(64,Math.Max(1,opts.Workers));limit.Value=Math.Min(10,Math.Max(1,opts.Parallel));

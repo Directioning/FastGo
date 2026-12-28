@@ -228,12 +228,29 @@ while not all(h.status().is_seeding for _,h in sessions):
     for _,h in sessions:
         if h.status().errc.value():raise RuntimeError(h.status().errc.message())
     time.sleep(.1)
+history={}
 def snapshot(states):
-    return json.dumps(dict(v=1,unix_ms=time.time_ns()//1000000,
-        ports=[dict(port=p,bytes=s.total_payload_upload,peers=s.num_peers,
-                    rate=s.upload_payload_rate) for p,s in zip(bt_ports,states)])).encode()
+    now=clock()
+    rows=[]
+    for p,s,(_,h) in zip(bt_ports,states,sessions):
+        sent=s.total_payload_upload
+        at,before,idle=history.get(p,(now,sent,now))
+        delta=max(0,sent-before)
+        if delta or not s.num_peers:idle=now
+        history[p]=(now,sent,idle)
+        row=dict(port=p,bytes=sent,peers=s.num_peers,rate=s.upload_payload_rate,
+                 delta=delta,interval_ms=round((now-at)*1000),idle_ms=round((now-idle)*1000))
+        try:
+            peers=h.get_peer_info()
+            row.update(rtt_ms=max((max(0,x.rtt) for x in peers),default=0),
+                       pending=sum(x.upload_queue_length for x in peers),
+                       buffered=sum(x.used_send_buffer for x in peers),
+                       choked=sum(bool(x.flags & lt.peer_info.choked) for x in peers))
+        except (AttributeError,RuntimeError):row["unavailable"]=True
+        rows.append(row)
+    return json.dumps(dict(v=1,service="1.5",unix_ms=time.time_ns()//1000000,ports=rows)).encode()
 telemetry=snapshot([h.status() for _,h in sessions])
-config=dict(wan=1,bt_count=bt_count,mib=size,bt=str(ti.info_hashes().v1),ed=key.hex().upper(),nodes=nodes,pin=pin,ssh=sshkey.get_name()+' '+sshkey.get_base64())
+config=dict(service="1.5",wan=1,bt_count=bt_count,mib=size,bt=str(ti.info_hashes().v1),ed=key.hex().upper(),nodes=nodes,pin=pin,ssh=sshkey.get_name()+' '+sshkey.get_base64())
 serve(FTP,18881)
 for i in range(nodes+1):serve(Peer,18882+i)
 serve(SSH,18905);serve(HTTP,18904);serve(HTTP,18880)
@@ -247,6 +264,7 @@ while True:
     print(f'METER {(total-last)/(now-then)/1048576:.2f} {Stats.active+sum(s.num_peers for s in states)} {total/1048576:.1f}',flush=True)
     telemetry=snapshot(states)
     last=total;then=now
+
 
 
 

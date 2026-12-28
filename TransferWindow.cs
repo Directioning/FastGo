@@ -122,7 +122,7 @@ sealed class TransferWindow : Form {
   var src=sources[i];
   r.Text=" "+src[2];
   r.SubItems[1].Text="  "+SizeText(src[1]);
-  r.SubItems[2].Text="  "+SizeText(src[0])+"/秒  ·  "+(src[3]>0?src[3]+" ms":"延迟未知")+"  ·  待收 "+src[4]+(src[5]==1?"  ·  等待对方放行":"");
+  r.SubItems[2].Text="  "+SizeText(src[0])+"/秒  ·  "+(src[3]>0?src[3]+" ms":"延迟未知")+"  ·  待收 "+src[4]+(src[5]==1?"  ·  等待对方放行":src.Length>6&&src[6]>=3?"  ·  "+src[6]+" 秒无数据":"");
   continue;
  }
  r.Text="   "+(i+1);
@@ -146,7 +146,7 @@ sealed class TransferWindow : Form {
  for(int i=0;i<6;i++){Write(g,names[i],18,88+28*i,133);Write(g,values[i],154,88+28*i,582,i==0);}
  g.FillRectangle(Brushes.WhiteSmoke,20,277,720,28);Fill(g,21,278,(int)(718*Fraction()),true);
  g.DrawRectangle(Pens.DarkGray,20,277,719,27);Write(g,Fraction().ToString("0%"),20,277,720,false,true);
- Write(g,job.quality=="文件"?"文件写入位置   ·   活动连接 "+job.liveThreads:job.quality=="eD2k"?(job.edDiagnostics??job.peerStats):job.quality=="BT"?job.peerStats:job.External?"当前任务进度":"当前媒体流下载进度",20,316,720,false,true);
+ Write(g,job.quality=="文件"?job.HttpStatus():job.quality=="eD2k"?(job.edDiagnostics??job.peerStats):job.quality=="BT"?job.peerStats:job.External?"当前任务进度":"当前媒体流下载进度",20,316,720,false,true);
  int y=346;g.FillRectangle(Brushes.Gainsboro,20,y,720,28);
  long[] a=job.chunks;int n=a==null?1:a.Length;long total=job.total;
  var gaps=job.gaps;

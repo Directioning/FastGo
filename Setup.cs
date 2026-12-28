@@ -13,9 +13,9 @@ using System.Drawing.Drawing2D;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 [assembly:AssemblyProduct("FastGo 飞速下载器")]
-[assembly:AssemblyTitle("FastGo 2.3.1 安装程序")]
-[assembly:AssemblyVersion("2.3.1.0")]
-[assembly:AssemblyFileVersion("2.3.1.0")]
+[assembly:AssemblyTitle("FastGo 2.3.25 安装程序")]
+[assembly:AssemblyVersion("2.3.25.0")]
+[assembly:AssemblyFileVersion("2.3.25.0")]
 sealed class Setup:Form {
  const string VersionDir="FastGo-2.0"; // Keep the existing per-user installation path.
  static readonly string Product="FastGo "+typeof(Setup).Assembly.GetName().Version.ToString(2);
@@ -83,7 +83,14 @@ sealed class Setup:Form {
       if(!File.Exists(path)&&!Directory.Exists(path)||!Plain(path)){safe=false;break;}
      }
      if(!safe||!File.Exists(path))continue;
-     try{if(HashFile(path)==line.Substring(0,64))File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
+     try{if(HashFile(path)==line.Substring(0,64)){
+      File.Delete(path);
+      // Only prune empty parents of verified duplicates. Never walk the backup tree.
+      for(string dir=Path.GetDirectoryName(path);dir!=old&&dir.StartsWith(old+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);dir=Path.GetDirectoryName(dir)){
+       if(!Plain(dir)||Directory.EnumerateFileSystemEntries(dir).Any())break;
+       Directory.Delete(dir,false);
+      }
+     }}catch(IOException){}catch(UnauthorizedAccessException){}
     }
    }
   }catch(Exception ex){Trace.WriteLine(ex.Message);}
@@ -96,7 +103,7 @@ sealed class Setup:Form {
   string source=Directory.Exists(dest)?dest:migrate?FindPrevious(programs):null;
   if(source!=null){
    step(88,"正在保留任务和偏好设置…");
-   foreach(string f in new[]{"queue.json","locations.json","theme.dark","preferences.json","clipboard.off",@"cache\dht.dat"}){
+   foreach(string f in new[]{"queue.json","queue.json.bak","queue.json.new","locations.json","locations.json.bak","theme.dark","preferences.json","preferences.json.bak","clipboard.off",@"cache\dht.dat"}){
     if(!File.Exists(Path.Combine(source,f)))continue;
     Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(stage,f)));
     File.Copy(Path.Combine(source,f),Path.Combine(stage,f));
@@ -159,11 +166,11 @@ sealed class Setup:Form {
   programs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs");
   desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
   target=Path.Combine(programs,VersionDir,"FastGo");
-  Text="安装 FastGo 2.3.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="安装 FastGo 2.3.25";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("FastGo.ico"))mark=new Icon(stream,128,128);
   Font=Face(14);ForeColor=Navy;BackColor=Color.White;DoubleBuffered=true;
   AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(730,460);StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
-  Put(title,"安装 FastGo 2.3.1",36,48);title.Font=Face(26,true);
+  Put(title,"安装 FastGo 2.3.25",36,48);title.Font=Face(26,true);
   Put(descr,"默认低占用，随时切换全速。",91,42);descr.ForeColor=Gray;
   Put(shortcut,"创建桌面快捷方式",152,31);shortcut.Checked=true;
   Put(migrate,"复制旧版任务与设置（含定时任务）",194,31);
@@ -184,7 +191,7 @@ sealed class Setup:Form {
   g.DrawIcon(mark,new Rectangle(37,54,90,90));
   using(var titleFont=new Font("Segoe UI",38,FontStyle.Bold,GraphicsUnit.Pixel))g.DrawString("FastGo",titleFont,Brushes.White,32,151);
   using(var body=Face(16,true))g.DrawString("飞速下载器",body,Brushes.White,37,212);
-  using(var small=Face(12))g.DrawString("WINDOWS   /   x64     •     2.3.1",small,Brushes.White,36,413);
+  using(var small=Face(12))g.DrawString("WINDOWS   /   x64     •     2.3.25",small,Brushes.White,36,413);
  }
  async void RunInstall(){
   if(done){try{Process.Start(new ProcessStartInfo(Path.Combine(target,"FastGo.exe")){WorkingDirectory=target});Close();}catch(Exception ex){MessageBox.Show(this,ex.Message);}return;}

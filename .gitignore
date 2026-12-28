@@ -28,3 +28,6 @@ files.txt
 SHA256.txt
 Installer.png
 .vs/
+integration-*/
+queue.json.*
+*.parts/

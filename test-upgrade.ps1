@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Installer)
+﻿param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference='Stop'
 $base=New-Item -ItemType Directory ("test-rollback-"+[guid]::NewGuid().ToString('N'))
 function Invoke-FixtureInstall([int]$Expected){
@@ -15,6 +15,7 @@ Invoke-FixtureInstall 1
 if((Get-Content "$dest\user.txt") -ne 'original' -or (Test-Path "$dest\FastGo.exe")){throw 'Rollback failed'}
 Rename-Item -LiteralPath "$base\Desktop" -NewName 'test-blocker.txt'
 Invoke-FixtureInstall 0
+if(!(Test-Path "$dest\lt\engine.py")){throw 'Missing engine fixture'}
 Set-Content "$dest\keep.txt" 'user'
 Set-Content "$dest\components.ps1" 'modified'
 Invoke-FixtureInstall 0
@@ -22,5 +23,6 @@ $old=(Get-ChildItem $parent -Directory -Filter 'previous-*'|Where-Object {Test-P
 if(!$old){throw 'Missing test backup'}
 Invoke-FixtureInstall 0
 if((Get-Content "$old\keep.txt") -ne 'user' -or (Get-Content "$old\components.ps1") -ne 'modified' -or (Test-Path "$old\ffmpeg.exe") -or !(Test-Path "$old\queue.json")){throw 'Unsafe duplicate cleanup'}
+if(Test-Path "$old\lt"){throw 'Empty engine directory retained'}
 if(!(Get-ChildItem $parent -Directory -Filter 'previous-*'|Where-Object {Test-Path "$_\ffmpeg.exe"})){throw 'No rollback version'}
 'PASS upgrade, rollback, retained user data, duplicate trimming'

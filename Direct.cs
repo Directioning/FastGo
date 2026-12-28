@@ -17,6 +17,13 @@ public partial class Job {
  [ScriptIgnore] public volatile long[] gaps;
  [ScriptIgnore] public volatile int runLimit;
  [ScriptIgnore] public volatile int liveThreads;
+ [ScriptIgnore] public volatile int httpProbeMs,httpPeakConnections;
+ [ScriptIgnore] public volatile string httpMode;
+ public string HttpStatus(){
+  string mode=httpMode;
+  if(string.IsNullOrEmpty(mode))return "文件写入位置   ·   活动连接 "+liveThreads;
+  return mode+"  ·  活动 "+liveThreads+"  ·  峰值连接 "+httpPeakConnections+"  ·  探测 "+httpProbeMs+" ms";
+ }
  [ScriptIgnore] public volatile string peerStats="";
  [ScriptIgnore] public volatile bool liveBt;
  public int LimitKB(){return runLimit<=0?kbLimit:kbLimit<=0?runLimit:Math.Min(runLimit,kbLimit);}
@@ -57,6 +64,19 @@ public partial class Job {
   public bool Busy;
   public SpanPart(long a,long end){At=a;End=end;}
  }
+ // Bounded across all jobs, including paused and failed workers.
+ static readonly Stack<byte[]> smallBuffers=new Stack<byte[]>(),largeBuffers=new Stack<byte[]>();
+ static byte[] RentTransferBuffer(bool fast){
+  var pool=fast?largeBuffers:smallBuffers;
+  lock(pool)if(pool.Count!=0)return pool.Pop();
+  return new byte[fast?131072:65536];
+ }
+ static void ReturnTransferBuffer(byte[] bytes){
+  if(bytes==null)return;
+  Array.Clear(bytes,0,bytes.Length);
+  var pool=bytes.Length==131072?largeBuffers:smallBuffers;
+  lock(pool)if(pool.Count<(pool==largeBuffers?16:8))pool.Push(bytes);
+ }
  sealed class DirectPlan {
   readonly Job j;
   readonly string validator,map;
@@ -69,7 +89,7 @@ public partial class Job {
   double previous;
   readonly long fastStream;
   int slowWindows;
-  bool aborted,hold;
+  bool aborted,hold,awaitingFirstWrite;
   const long MiB=1048576;
   public DirectPlan(Job job,string tag,FileStream file){
    fastStream=112*MiB;
@@ -83,30 +103,93 @@ public partial class Job {
    // Measure one stream first, except when explicit mirrors are requested.
    ceiling=j.mirrors!=null&&j.mirrors.Length>0?Math.Min(capacity,8):1;
    if(!Restore()){
-    if(File.Exists(map))File.Delete(map);
-    output.SetLength(0);CheckSpace(j.path,j.total);
-    output.SetLength(j.total);
+    // Preflight before invalidating a checkpoint. Reuse allocated bytes in place.
+    CheckSpace(j.path,Math.Max(0,j.total-output.Length));
+    // A successful probe does not guarantee the actual range is available.
+    awaitingFirstWrite=true;
     for(int i=0;i<ceiling;i++)todo.Add(new SpanPart(j.total/ceiling*i,i==ceiling-1?j.total:j.total/ceiling*(i+1)));
    }
    j.bytes=j.total-todo.Sum(x=>x.End-x.At);
    j.chunks=new long[capacity];j.phases=Enumerable.Repeat("待命",capacity).ToArray();
    thenBytes=j.bytes;PublishGaps();
   }
+  // Hash only committed bytes outside the writer lock. A fully covered block
+  // never changes during this plan, so subsequent checkpoints can reuse it.
+  readonly Dictionary<long,byte[]> sealedBlocks=new Dictionary<long,byte[]>();
+  byte[] ContentStamp(long[] gaps,bool restoring){
+   const long block=4*MiB;
+   using(var input=new FileStream(output.Name,FileMode.Open,FileAccess.Read,FileShare.ReadWrite,65536))
+   using(var sha=System.Security.Cryptography.SHA256.Create())
+   using(var aggregate=System.Security.Cryptography.SHA256.Create()){
+    var buf=RentTransferBuffer(true);
+    try{
+    long at=0;
+    for(int i=0;i<=gaps.Length;i+=2){
+     long end=i==gaps.Length?j.total:gaps[i];
+     while(at<end){
+      if(restoring&&j.stop)throw new OperationCanceledException();
+      long next=at+Math.Min(end-at,block-at%block);
+      byte[] part;
+      if(!sealedBlocks.TryGetValue(at,out part)){
+       input.Position=at;sha.Initialize();
+       for(long left=next-at;left>0;){
+        int n=input.Read(buf,0,(int)Math.Min(left,buf.Length));
+        if(n==0)throw new IOException("Partial file changed during verification");
+        sha.TransformBlock(buf,0,n,null,0);left-=n;
+       }
+       sha.TransformFinalBlock(buf,0,0);part=sha.Hash;
+       if(next-at==block)sealedBlocks[at]=part;
+      }
+      aggregate.TransformBlock(part,0,part.Length,null,0);at=next;
+     }
+     if(i<gaps.Length)at=gaps[i+1];
+    }
+    aggregate.TransformFinalBlock(buf,0,0);return aggregate.Hash;
+    }finally{ReturnTransferBuffer(buf);}
+   }
+  }
   bool Restore(){
-   if(!j.canResume||output.Length!=j.total||!File.Exists(map))return false;
+   if(!j.canResume||output.Length!=j.total)return false;
+   // A crash can leave a flushed staging record before atomic replacement.
+   if(File.Exists(map+".new")&&ReadMap(map+".new",true))return true;
+   sealedBlocks.Clear();
+   if(File.Exists(map)&&ReadMap(map,false))return true;
+   sealedBlocks.Clear();return false;
+  }
+  bool ReadMap(string source,bool staged){
    try{
-    using(var r=new BinaryReader(File.OpenRead(map))){
-     if(r.ReadString()!="FG2"||r.ReadString()!=validator+"|"+j.expected||r.ReadInt64()!=j.total)return false;
+    byte[] data;
+    using(var input=File.OpenRead(source)){
+     if(input.Length<4||input.Length>1024*1024)return false;
+     using(var reader=new BinaryReader(input))data=reader.ReadBytes((int)input.Length);
+    }
+    if(data.Length<4||data[0]!=3||data[1]!='F'||data[2]!='G')return false;
+    int size=data.Length;
+    bool stamped=data[3]=='4';
+    if(staged&&!stamped)return false;
+    if(stamped||data[3]=='3'){
+     size-=32;if(size<4)return false;
+     using(var sha=System.Security.Cryptography.SHA256.Create())
+      if(!sha.ComputeHash(data,0,size).SequenceEqual(data.Skip(size)))return false;
+    }else if(data[3]!='2')return false;
+    using(var r=new BinaryReader(new MemoryStream(data,0,size,false))){
+     r.ReadString();
+     if(r.ReadString()!=validator+"|"+j.expected||r.ReadInt64()!=j.total)return false;
      int count=r.ReadInt32();if(count<0||count>4096)return false;
      var spans=new List<SpanPart>();long end=0;
      for(int i=0;i<count;i++){
       long a=r.ReadInt64(),b=r.ReadInt64();if(a<end||a>=b||b>j.total)return false;
       spans.Add(new SpanPart(a,b));end=b;
      }
+     if(stamped){
+      if(r.BaseStream.Length-r.BaseStream.Position!=32)return false;
+      var gaps=spans.SelectMany(s=>new long[]{s.At,s.End}).ToArray();
+      if(!r.ReadBytes(32).SequenceEqual(ContentStamp(gaps,true)))return false;
+     }
      if(r.BaseStream.Position!=r.BaseStream.Length)return false;
      todo.AddRange(spans);return true;
     }
-   }catch(IOException){return false;}
+   }catch(EndOfStreamException){return false;}catch(FormatException){return false;}
   }
   long drawAt;
   void PublishGaps(){
@@ -121,6 +204,7 @@ public partial class Job {
   static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle handle);
   bool saving;
   void Snapshot(){
+   if(awaitingFirstWrite)return;
    long[] remaining;Microsoft.Win32.SafeHandles.SafeFileHandle handle;
    lock(gate){
     PublishGaps();
@@ -130,20 +214,29 @@ public partial class Job {
    // Freeze ranges and drain managed buffering under gate. The native barrier
    // runs outside it. Concurrent writes can only make this map conservative.
    if(!FlushFileBuffers(handle))throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
-   if(!j.canResume)return;
-   using(var w=new BinaryWriter(File.Create(map+".new"))){
-    w.Write("FG2");w.Write(validator+"|"+j.expected);w.Write(j.total);w.Write(remaining.Length/2);
+   if(!j.canResume||(!j.stop&&remaining.Length==0))return;
+   // Protect range offsets as well as the validator. FG2 remains readable on upgrade.
+   using(var buffer=new MemoryStream())
+   using(var w=new BinaryWriter(buffer)){
+    w.Write("FG4");w.Write(validator+"|"+j.expected);w.Write(j.total);w.Write(remaining.Length/2);
     foreach(long offset in remaining)w.Write(offset);
-    w.Flush();((FileStream)w.BaseStream).Flush(true);
+    w.Write(ContentStamp(remaining,false));
+    w.Flush();
+    using(var sha=System.Security.Cryptography.SHA256.Create())
+     w.Write(sha.ComputeHash(buffer.GetBuffer(),0,(int)buffer.Length));
+    w.Flush();
+    using(var file=File.Create(map+".new")){buffer.WriteTo(file);file.Flush(true);}
    }
    if(File.Exists(map))File.Replace(map+".new",map,null);else File.Move(map+".new",map);
 
   }
   void Adapt(){
    long now=elapsed.ElapsedMilliseconds;
+   // Avoid waking a full second wave on a transient handshake burst.
    if(now-lastSample<(ceiling==1?120:450))return;
    // Allow a slow handshake before deciding that the server throttles the stream.
    if(ceiling==1&&now-lastSample<350&&j.bytes-thenBytes<512*1024)return;
+   if(ceiling>1&&now-lastSample<Math.Min(1200,j.httpProbeMs*3))return;
    double current=(j.bytes-thenBytes)*1000d/(now-lastSample);
    if(!hold&&ceiling<capacity&&active>=ceiling&&j.total-j.bytes>ceiling*4*MiB&&j.kbLimit<=0&&GlobalKB<=0){
     // Ignore a single short LAN dip or a slow first handshake.
@@ -170,12 +263,13 @@ public partial class Job {
     // Avoid re-requesting small tails and over-splitting before workers have started.
     if(donor==null||elapsed.ElapsedMilliseconds<100||donor.End-donor.At<384*1024||todo.Count>=1024)return null;
     long cut=donor.At+(donor.End-donor.At)/2;
-    x=new SpanPart(cut,donor.End);donor.End=cut;todo.Insert(todo.IndexOf(donor)+1,x); // keep FG2 ranges ordered
+    x=new SpanPart(cut,donor.End);donor.End=cut;todo.Insert(todo.IndexOf(donor)+1,x); // keep checkpoint ranges ordered
    }
-   x.Busy=true;j.liveThreads=++active;return x;
+   x.Busy=true;j.liveThreads=++active;j.httpPeakConnections=Math.Max(j.httpPeakConnections,active);return x;
   }
   void Worker(int worker){
    byte[] buf=null;
+   try{
    while(!j.stop){
     SpanPart part;
     lock(gate){
@@ -184,7 +278,7 @@ public partial class Job {
      if(part==null){Monitor.Wait(gate,200);continue;}
     }
     try{
-     if(buf==null)buf=new byte[Turbo?131072:65536];
+     if(buf==null)buf=RentTransferBuffer(Turbo);
      for(int attempt=0;!j.stop;attempt++){
       long a,b;lock(gate){a=part.At;b=part.End-1;}
       if(a>b)break;
@@ -194,7 +288,7 @@ public partial class Job {
        if(attempt==0&&!string.IsNullOrEmpty(j.expected)&&j.mirrors!=null&&j.mirrors.Length>0){
         int index=worker%(j.mirrors.Length+1);if(index>0)src=j.mirrors[index-1];
        }
-       using(var r=j.Open(a,b,src)){
+       using(var lease=new RequestLease(j))using(var r=j.Open(lease,a,b,src)){
         if(src!=null&&((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+a+"-"+b+"/"+j.total))throw new IOException("镜像未提供同一文件范围");
         if((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+a+"-"+b+"/"+j.total||(src==null&&j.Tag(r)!=validator))
          throw new InvalidOperationException("服务器返回范围或文件版本变化，请重试");
@@ -210,6 +304,13 @@ public partial class Job {
            if(aborted)return;
            n=(int)Math.Min(n,part.End-part.At);
            if(n<=0)break;
+           if(awaitingFirstWrite){
+            if(j.stop)return;
+            CheckSpace(j.path,Math.Max(0,j.total-output.Length));
+            if(output.Length!=j.total)output.SetLength(j.total);
+            File.Delete(map+".new");File.Delete(map);
+            awaitingFirstWrite=false;
+           }
            output.Position=part.At;output.Write(buf,0,n);
            part.At+=n;j.chunks[worker]+=n;j.downloaded+=n;j.bytes+=n;
            if(j.canResume&&!saving&&elapsed.ElapsedMilliseconds-lastSave>=8000)save=saving=true;
@@ -235,6 +336,7 @@ public partial class Job {
      lock(gate){part.Busy=false;j.liveThreads=--active;j.phases[worker]="待命";Monitor.PulseAll(gate);}
     }
    }
+   }finally{ReturnTransferBuffer(buf);}
   }
   public void Run(){
    try{
@@ -258,34 +360,50 @@ public partial class Job {
   if(File.Exists(path))throw new IOException("同名文件已存在，请检查保存目录");
   if(File.Exists(Path.Combine(Temp,"version"))&&Directory.GetFiles(Temp,"*.seg").Length>0){LegacyDownload();return;}
   Directory.CreateDirectory(Temp);
-  string part=Path.Combine(Temp,"fastgo.part");
+  httpMode=null;httpPeakConnections=0;
+  string original=Path.Combine(Temp,"fastgo.part");
   for(int attempt=0;!stop;attempt++){
-   HttpWebResponse probe=null;
+   HttpWebResponse probe=null;var probeLease=new RequestLease(this);
+   string part=original,ownedFallback=null;
    try{
-    try{probe=Open(0,0);}
+    var probeTimer=Stopwatch.StartNew();
+    try{probe=Open(probeLease,0,0);}
     catch(WebException e){
      var res=e.Response as HttpWebResponse;
      if(res==null||((int)res.StatusCode!=416&&(int)res.StatusCode!=400))throw;
-     res.Close();probe=Open(-1,-1);
+     res.Close();probe=Open(probeLease,-1,-1);
     }
+    httpProbeMs=(int)probeTimer.ElapsedMilliseconds;
     if((int)probe.StatusCode==200){
+     httpMode="服务器返回整文件 · 单连接";httpPeakConnections=Math.Max(1,httpPeakConnections);
      canResume=false;bytes=0;total=probe.ContentLength;
      chunks=new long[1];phases=new[]{"单连接接收"};liveThreads=1;
-     string stale=Path.Combine(Temp,"v2.map");if(File.Exists(stale))File.Delete(stale);
-     using(var f=File.Create(part))using(var input=probe.GetResponseStream()){
-      CheckSpace(path,total);byte[] data=new byte[65536];int n;
+     // A server can temporarily ignore Range. Preserve the resumable pair until commit.
+     bool protect=File.Exists(Path.Combine(Temp,"v2.map"))||File.Exists(Path.Combine(Temp,"v2.map.new"));
+     if(total>0)CheckSpace(path,protect||!File.Exists(part)?total:Math.Max(0,total-new FileInfo(part).Length));
+     if(protect){
+      part=Path.Combine(Temp,"fallback-"+Guid.NewGuid().ToString("N")+".part");
+     }
+     using(var f=new FileStream(part,protect?FileMode.CreateNew:FileMode.OpenOrCreate,FileAccess.Write,FileShare.None)){
+      if(protect)ownedFallback=part;
+      // Retain the old length until a complete non-range response arrives.
+
+      using(var input=probe.GetResponseStream()){
+      byte[] data=new byte[65536];int n;
       while(!stop&&(n=ReadLimited(input,data,data.Length))>0){
        f.Write(data,0,n);downloaded+=n;bytes+=n;chunks[0]=bytes;
       }
       if(stop)return;if(total>=0&&total!=bytes)throw new EndOfStreamException();
-      total=bytes;f.Flush(true);
+      total=bytes;f.SetLength(bytes);f.Flush(true);
+      }
      }
     }else{
      string range=probe.Headers["Content-Range"]??"";long length;
      if((int)probe.StatusCode!=206||!range.StartsWith("bytes 0-0/")||!long.TryParse(range.Substring(10),out length)||length<=0)
       throw new InvalidOperationException("无效的分段响应");
+     httpMode=threads<=1?"单分段设置":length<4*1048576?"小文件单连接":"自适应分段";
      total=length;string tag=Tag(probe);canResume=tag!="";
-     probe.Close();probe=null;
+     probe.Close();probe=null;probeLease.Dispose();
      using(var f=new FileStream(part,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.Read,65536)){
       new DirectPlan(this,tag,f).Run();
      }
@@ -293,13 +411,20 @@ public partial class Job {
     if(stop)return;
     if(new FileInfo(part).Length!=total)throw new InvalidOperationException("文件长度校验失败");
     VerifyExpected(part);if(stop)return;File.Move(part,path);
+    if(ownedFallback!=null){
+     ownedFallback=null;
+     try{File.Delete(original);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
     foreach(string suffix in new[]{"v2.map","v2.map.new"})try{File.Delete(Path.Combine(Temp,suffix));}catch(IOException){}catch(UnauthorizedAccessException){}
     try{Directory.Delete(Temp);}catch(IOException){}catch(UnauthorizedAccessException){}return;
    }catch(Exception ex){
     if(stop)return;
     if(attempt>=3||!(ex is WebException||ex is EndOfStreamException)||!Transient(ex))throw;
     info="连接重试 "+(attempt+1);Backoff(attempt);
-   }finally{liveThreads=0;if(probe!=null)probe.Close();}
+   }finally{
+    if(ownedFallback!=null)try{File.Delete(ownedFallback);}catch(IOException){}catch(UnauthorizedAccessException){}
+    liveThreads=0;probeLease.Dispose();if(probe!=null)probe.Close();
+   }
   }
  }
 }

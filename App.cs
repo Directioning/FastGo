@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Linq.Expressions;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -9,9 +10,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-[assembly:System.Reflection.AssemblyVersion("2.3.1.0")]
+[assembly:System.Reflection.AssemblyVersion("2.3.25.0")]
 [assembly:System.Reflection.AssemblyProduct("FastGo 飞速下载器")]
-[assembly:System.Reflection.AssemblyTitle("FastGo 2.3.1")]
+[assembly:System.Reflection.AssemblyTitle("FastGo 2.3.25")]
 partial class App:Form {
  List<Job> jobs=new List<Job>();
  ListView list=new Grid{View=View.Details,FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,BorderStyle=BorderStyle.None};
@@ -19,7 +20,7 @@ partial class App:Form {
  ComboBox mode=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
  NumericUpDown threads=new NumericUpDown{Minimum=1,Maximum=64,Value=8},limit=new NumericUpDown{Minimum=1,Maximum=10,Value=3};
  Label status=new Label();
- string db=Path.Combine(Application.StartupPath,"queue.json"),last="";
+ string db=Path.Combine(Application.StartupPath,"queue.json");
  JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=67108864};
  static Color Ink=Color.FromArgb(26,40,65),Muted=Color.FromArgb(91,108,135),Blue=Color.FromArgb(45,79,234),Soft=Color.FromArgb(236,242,255),Line=Color.FromArgb(223,230,241);
  static Font Fn(float n,bool bold=false){return new Font("Microsoft YaHei UI",n,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
@@ -38,17 +39,17 @@ partial class App:Form {
  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
  protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;g.Clear(BackColor);Round(g,darkButton?(active?Mint:hover?Color.FromArgb(60,76,126):HeaderButton):primary?(hover?Color.RoyalBlue:Blue):hover?Soft:Field,0,0,Width,Height,8);Txt(g,english&&Text=="暂停"?"Pause":Tr(Text),Font,darkButton?ForeColor:primary?Color.White:hover?Blue:ForeColor,ClientRectangle,true);if(Focused)ControlPaint.DrawFocusRectangle(g,new Rectangle(3,3,Width-6,Height-6));}}
  void Put(Control c,int x,int y,int w,int h){c.SetBounds(x,y,w,h);Controls.Add(c);}
- void Act(Action a){try{a();}catch(Exception ex){MessageBox.Show(this,ex.Message,"FastGo");}}
+ void Act(Action a){try{a();}catch(Exception ex){MessageBox.Show(this,Tr(ex.Message),"FastGo");}}
  void Btn(string t,int x,int y,int w,Action a){
  var b=new Pill{Text=t,primary=t.Contains("添加下载"),Font=t.Contains("添加下载")?strong:small,ForeColor=t=="移除记录"?Color.IndianRed:Ink};
  b.Click+=(s,e)=>Act(a);Put(b,x,y,w,b.primary?44:34);if(x>=600)b.Anchor=AnchorStyles.Top|AnchorStyles.Right;}
  Dictionary<string,string> known=new Dictionary<string,string>();
- string Actual(Job j){string p;if(!string.IsNullOrEmpty(j.actual))return j.actual;if(known.TryGetValue(j.id,out p))return p;return j.path;}
+ string Actual(Job j){string p;if(!string.IsNullOrEmpty(j.actual))return j.actual;if(j.id!=null&&known.TryGetValue(j.id,out p))return p;return j.path;}
  void Reveal(){
  var j=Selected().FirstOrDefault();string f=j==null?null:Actual(j);if(f!=null&&Directory.Exists(f)){Process.Start("explorer.exe","\""+f+"\"");return;}
  if(f!=null&&File.Exists(f)){Process.Start("explorer.exe","/select,\""+Path.GetFullPath(f)+"\"");return;}
  string dir=f==null?folder.Text:Path.GetDirectoryName(f);
- if(!Directory.Exists(dir)){MessageBox.Show("目录不存在或暂时无法访问。\n"+dir);return;}
+ if(!Directory.Exists(dir)){MessageBox.Show(Tr("目录不存在或暂时无法访问。\n")+dir);return;}
  Process.Start("explorer.exe","\""+Path.GetFullPath(dir)+"\"");}
  Dictionary<Job,TransferWindow> windows=new Dictionary<Job,TransferWindow>();
  void ShowTransfer(Job j){
@@ -94,7 +95,7 @@ partial class App:Form {
  using(var brush=new SolidBrush(Navy))g.FillRectangle(brush,0,0,W,82);
  g.DrawIcon(mark??Icon,new Rectangle(33,16,50,50));
  using(var title=new Font("Segoe UI",27,FontStyle.Bold,GraphicsUnit.Pixel))Txt(g,"FastGo",title,Color.White,new Rectangle(91,6,131,42));
- Txt(g,Tr("飞速下载器   /   2.3.1"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
+ Txt(g,Tr("飞速下载器   /   2.3.25"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
  Round(g,PanelColor,24,100,W-48,176,16);Round(g,PanelColor,24,292,W-48,H-342,16);
  Round(g,Blue,44,117,4,17,2);Txt(g,Tr("新建下载"),strong,Ink,new Rectangle(56,110,90,30));
  Txt(g,Tr("批量分隔：换行、空格、逗号或分号"),small,Muted,new Rectangle(149,110,270,30));
@@ -107,9 +108,9 @@ partial class App:Form {
  }
  IEnumerable<Job> Selected(){return list.SelectedIndices.Cast<int>().Where(i=>i>=0&&i<view.Count).Select(i=>view[i]).ToArray();}
  App(){
- Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.3.1  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
+ Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.3.25  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
  string iconPath=Path.Combine(Application.StartupPath,"FastGo.ico");if(File.Exists(iconPath))mark=new Icon(iconPath,48,48);
- string map=Path.Combine(Application.StartupPath,"locations.json");if(File.Exists(map))known=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(map));
+ string map=Path.Combine(Application.StartupPath,"locations.json");known=ReadLocations(map);
  InitShell();
  Shown+=(s,e)=>links.Focus();links.BorderStyle=folder.BorderStyle=proxy.BorderStyle=BorderStyle.None;
  Put(links,56,159,524,47);links.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right;
@@ -133,7 +134,7 @@ partial class App:Form {
  Put(status,36,652,875,42);status.ForeColor=Muted;status.Font=small;status.TextAlign=ContentAlignment.MiddleLeft;status.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
 
 
- Features();if(File.Exists(db)){jobs=json.Deserialize<List<Job>>(File.ReadAllText(db));foreach(var j in jobs){if(j.url!=null&&j.url.StartsWith("ed2k://|file|",StringComparison.OrdinalIgnoreCase))j.quality="eD2k";else if(j.url!=null&&j.url.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase))j.quality="BT";j.RestoreLinkSize();
+ Features();if(File.Exists(db)||File.Exists(db+".bak")||File.Exists(db+".new")){jobs=StartupQueue();foreach(var j in jobs){if(j.url!=null&&j.url.StartsWith("ed2k://|file|",StringComparison.OrdinalIgnoreCase))j.quality="eD2k";else if(j.url!=null&&j.url.StartsWith("magnet:?",StringComparison.OrdinalIgnoreCase))j.quality="BT";j.RestoreLinkSize();
  if(j.quality=="eD2k"&&!Path.IsPathRooted(j.path)){
  j.SetEdPath(folder.Text,jobs);j.state="暂停";j.info="旧任务 · 请确认原客户端已停止，再继续";j.actual=null;}
  if(j.state!="完成"&&j.state!="定时"&&j.state!="失败")j.state="暂停";if(j.state=="暂停"&&j.total>0&&j.bytes>0)j.info=((double)j.bytes/j.total).ToString("P1");Row(j);}}
@@ -143,15 +144,180 @@ partial class App:Form {
  FormClosing+=(s,e)=>{
  if(!closing&&!quitting&&!TestMode&&opts.Tray&&e.CloseReason==CloseReason.UserClosing){
   e.Cancel=true;Hide();tray.ShowBalloonTip(1900,"FastGo 正在后台运行","双击托盘图标恢复，右键可完全退出。",ToolTipIcon.Info);return;}
- closing=true;try{StoreSettings();}catch{} armed=false;foreach(var j in jobs)Pause(j);Save();if(jobs.Any(j=>j.state=="下载中")){e.Cancel=true;closing=true;status.Text="等待下载停止…";}};
+ closing=true;try{StoreSettings();}catch{} armed=false;foreach(var j in jobs)Pause(j);
+ try{Save();}catch(IOException ex){
+  e.Cancel=true;closing=false;
+  MessageBox.Show(this,(english?"Could not save the queue. Check disk space and retry. ":"任务列表保存失败，请检查磁盘空间及权限后重新退出。")+ex.GetBaseException().Message,"FastGo");
+  return;
+ }
+ if(jobs.Any(j=>j.state=="下载中")){e.Cancel=true;closing=true;status.Text="等待下载停止…";}};
  }
  [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,EntryPoint="SendMessageW")]
  static extern IntPtr NativeHint(IntPtr handle,int message,IntPtr wParam,string lParam);
  Icon mark;
  bool closing;
  void Pause(Job j){if(j.state=="排队"||(!closing&&j.state=="定时"))j.state="暂停";if(j.state=="下载中")j.stop=true;}
- void Save(){string data=json.Serialize(jobs);if(data==last)return;
- AtomicSave(db,data);last=data;}
+ // Compile once against the same public fields as JavaScriptSerializer.
+ // Temp is the only computed persisted property and is derived from path and id.
+ static Func<Job,Job,bool> QueueComparer(){
+  var x=Expression.Parameter(typeof(Job),"x");var y=Expression.Parameter(typeof(Job),"y");
+  Expression same=Expression.Constant(true);
+  foreach(var field in typeof(Job).GetFields(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public)){
+   if(field.IsDefined(typeof(ScriptIgnoreAttribute),true)||field.Name=="mirrors")continue;
+   same=Expression.AndAlso(same,Expression.Equal(Expression.Field(x,field),Expression.Field(y,field)));
+  }
+  return Expression.Lambda<Func<Job,Job,bool>>(same,x,y).Compile();
+ }
+ static readonly Func<Job,Job,bool> SameFields=QueueComparer();
+ sealed class QueueRow{
+  public Job snapshot;
+  public string data;
+  public bool Matches(Job current){
+   if(!SameFields(current,snapshot))return false;
+   var a=current.mirrors;var b=snapshot.mirrors;
+   return a==b||(a!=null&&b!=null&&a.SequenceEqual(b));
+  }
+ }
+ QueueRow[] savedRows,pendingRows;
+ readonly object queueLock=new object();
+ volatile Task queueWriter;
+ volatile Exception queueError;
+ void FlushQueue(){
+  var worker=queueWriter;
+  if(worker!=null)worker.GetAwaiter().GetResult();
+  if(queueError!=null)throw new IOException("Queue save failed",queueError);
+ }
+ void DrainQueue(){
+  for(;;){
+   QueueRow[] work;
+   lock(queueLock){
+    work=pendingRows;pendingRows=null;
+    if(work==null){queueWriter=null;return;}
+   }
+   try{WriteQueue(work);queueError=null;}
+   catch(Exception ex){
+    queueError=ex;
+    if(work.Length<256)continue;
+    try{BeginInvoke(new Action(()=>{
+     if(queueError!=null&&!closing)MessageBox.Show(this,(english?"Queue save failed. ":"任务列表保存失败。")+ex.Message,"FastGo");
+    }));}catch(InvalidOperationException){}
+   }
+  }
+ }
+ void Save(){
+  var previous=savedRows;
+  bool changed=queueError!=null||previous==null||previous.Length!=jobs.Count||!File.Exists(db);
+  var rows=new QueueRow[jobs.Count];
+  Dictionary<string,QueueRow> byId=null;
+  for(int i=0;i<rows.Length;i++){
+   var j=jobs[i];
+   var old=previous!=null&&i<previous.Length?previous[i]:null;
+   if(previous!=null&&j.id!=null&&(old==null||old.snapshot.id!=j.id)){
+    if(byId==null){
+     byId=new Dictionary<string,QueueRow>();
+     foreach(var item in previous)if(item.snapshot.id!=null)byId[item.snapshot.id]=item;
+    }
+    byId.TryGetValue(j.id,out old);
+    changed=true;
+   }
+   if(old!=null&&old.Matches(j))rows[i]=old;
+   else{
+    rows[i]=new QueueRow{snapshot=j.QueueSnapshot()};
+    changed=true;
+   }
+  }
+  if(changed){
+   lock(queueLock){
+    pendingRows=rows;
+    if(queueWriter==null)queueWriter=Task.Run((Action)DrainQueue);
+   }
+   savedRows=rows;
+  }
+  // Extension acknowledgements and closing must wait for the on-disk copy.
+  if(closing||receiving||rows.Length<256)FlushQueue();
+ }
+ Dictionary<string,string> ReadLocations(string path){
+  // Read-only compatibility index. Modern jobs store actual paths in queue.json.
+  foreach(string file in new[]{path,path+".bak"}){
+   try{
+    if(!File.Exists(file)||new FileInfo(file).Length>json.MaxJsonLength)continue;
+    var values=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(file));
+    if(values!=null&&values.Values.All(x=>!string.IsNullOrWhiteSpace(x)&&x.IndexOfAny(Path.GetInvalidPathChars())<0))return values;
+   }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}
+    catch(InvalidOperationException){}catch(FormatException){}catch(OverflowException){}
+  }
+  return new Dictionary<string,string>();
+ }
+ List<Job> StartupQueue(){
+  try{return LoadQueue();}
+  catch(InvalidDataException){
+   // Only malformed copies reach here. Never reset the queue after a read/permission failure.
+   string archive=db+".damaged-"+Guid.NewGuid().ToString("N");
+   Directory.CreateDirectory(archive);
+   foreach(string file in new[]{db,db+".new",db+".bak"}){
+    if(File.Exists(file))File.Copy(file,Path.Combine(archive,Path.GetFileName(file)),false);
+   }
+   string temp=archive+".empty";
+   WriteDurable(temp,"[]");
+   if(File.Exists(db))File.Replace(temp,db,null);else File.Move(temp,db);
+   if(!TestMode)Shown+=(s,e)=>MessageBox.Show(this,(opts.English?
+    "Queue unreadable. Started with an empty list. Original copies saved in ":"任务列表损坏，已启动空列表。下载文件未删除，原记录已保存在 ")+archive,"FastGo");
+   return new List<Job>();
+  }
+ }
+ static void WriteDurable(string file,string text){
+  using(var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+   var data=System.Text.Encoding.UTF8.GetBytes(text);
+   stream.Write(data,0,data.Length);stream.Flush(true);
+  }
+ }
+ List<Job> LoadQueue(){
+  foreach(string file in new[]{db,db+".new",db+".bak"}){
+   if(!File.Exists(file))continue;
+   string text=File.ReadAllText(file);
+   List<Job> items;
+   try{items=json.Deserialize<List<Job>>(text);}
+   catch(ArgumentException){continue;}
+   catch(InvalidOperationException){continue;}
+   catch(FormatException){continue;}
+   catch(OverflowException){continue;}
+   if(items==null||items.Any(x=>x==null||string.IsNullOrEmpty(x.url)||string.IsNullOrEmpty(x.path)||x.path.IndexOfAny(Path.GetInvalidPathChars())>=0||string.IsNullOrEmpty(x.id)))continue;
+   if(file!=db){
+    foreach(var item in items)if(item.state!="完成"&&item.state!="失败")item.state="暂停";
+    string temp=db+".recovery-"+Guid.NewGuid().ToString("N");
+    WriteDurable(temp,json.Serialize(items));
+    if(File.Exists(db))File.Replace(temp,db,db+".damaged-"+Guid.NewGuid().ToString("N"));
+    else File.Move(temp,db);
+   }
+   return items;
+  }
+  throw new InvalidDataException(opts.English?"Cannot read the queue. Original files retained.":"下载列表无法恢复，原文件已保留。");
+ }
+ void WriteQueue(QueueRow[] rows){
+  var serializer=new JavaScriptSerializer{MaxJsonLength=67108864};
+  long length=2;
+  for(int i=0;i<rows.Length;i++){
+   if(rows[i].data==null)rows[i].data=serializer.Serialize(rows[i].snapshot);
+   length+=rows[i].data.Length+(i==0?0:1);
+  }
+  if(length>serializer.MaxJsonLength)throw new IOException("Queue exceeds the supported JSON size.");
+  using(var output=new StreamWriter(db+".new",false,new System.Text.UTF8Encoding(false),65536)){
+   output.Write('[');
+   for(int i=0;i<rows.Length;i++){if(i!=0)output.Write(',');output.Write(rows[i].data);}
+   output.Write(']');output.Flush();((FileStream)output.BaseStream).Flush(true);
+  }
+  if(File.Exists(db))File.Replace(db+".new",db,db+".bak");else File.Move(db+".new",db);
+  // Clearing the list must not bring back old tasks after a later recovery.
+  if(rows.Length==0)File.WriteAllText(db+".bak","[]");
+ }
+ static string ShortFileName(string name){
+  if(name.Length<=115)return name;
+  string suffix=Path.GetExtension(name);
+  if(suffix.Length>32)suffix="";
+  int cut=115-9-suffix.Length;
+  if(char.IsHighSurrogate(name[cut-1]))cut--;
+  return name.Substring(0,cut).TrimEnd(' ','.')+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+suffix;
+ }
  void Add(){
  if(receiving){CommitInput();return;}
  var items=SplitLinks(links.Text);
@@ -173,11 +339,12 @@ partial class App:Form {
  if(raw.Trim()==""||Extra(raw.Trim()))continue;
  Uri u;if(!Uri.TryCreate(raw.Trim(),UriKind.Absolute,out u)||!new[]{"http","https"}.Contains(u.Scheme)||u.UserInfo!="")throw new Exception("请检查地址 "+raw);
  if(!receiving&&u.AbsolutePath.EndsWith(".torrent",StringComparison.OrdinalIgnoreCase)&&mode.SelectedItem.ToString()=="自动"){
- if(MessageBox.Show("将链接交给 BT 组件下载内容？选否仅保存种子文件。","FastGo",MessageBoxButtons.YesNo)==DialogResult.Yes){Extra("bturl:"+u.AbsoluteUri);continue;}}
+ if(MessageBox.Show(Tr("将链接交给 BT 组件下载内容？选否仅保存种子文件。"),"FastGo",MessageBoxButtons.YesNo)==DialogResult.Yes){Extra("bturl:"+u.AbsoluteUri);continue;}}
  string url=u.AbsoluteUri;if(u.Host=="huggingface.co")url=url.Replace("/blob/","/resolve/");
- string name=Uri.UnescapeDataString(u.Segments.Last());if(name.Length>115)name=name.Substring(0,95)+"-"+Guid.NewGuid().ToString("N").Substring(0,8);foreach(char ch in Path.GetInvalidFileNameChars())name=name.Replace(ch,'_');
+ string name=Uri.UnescapeDataString(u.Segments.Last());foreach(char ch in Path.GetInvalidFileNameChars())name=name.Replace(ch,'_');
  name=name.Trim(' ','.');if(name==""||Regex.IsMatch(name,@"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)",RegexOptions.IgnoreCase))name="download.bin";
- string ext=Path.GetExtension(name).ToLower(),q=mode.SelectedItem.ToString();
+ name=ShortFileName(name);
+ string ext=Path.GetExtension(name).ToLowerInvariant(),q=mode.SelectedItem.ToString();
  if(q=="自动")q=ext==".m3u8"||ext==".mpd"||Regex.IsMatch(u.Host,@"(^|\.)(youtube\.com|youtu\.be|x\.com|twitter\.com|bilibili\.com|b23\.tv|tiktok\.com|reddit\.com|vimeo\.com|twitch\.tv)$")?"最佳":"文件";
  if(q=="文件"&&px.StartsWith("socks"))throw new Exception("普通文件请使用 HTTP 代理");
  string cat=q=="音频"?"音乐":q!="文件"?"视频":Regex.IsMatch(ext,@"^\.(mp4|mkv|avi|mov|webm)$")?"视频":Regex.IsMatch(ext,@"^\.(mp3|wav|flac|m4a)$")?"音乐":Regex.IsMatch(ext,@"^\.(exe|msi)$")?"程序":Regex.IsMatch(ext,@"^\.(zip|7z|rar|gz)$")?"压缩包":Regex.IsMatch(ext,@"^\.(gguf|safetensors)$")?"模型":"其他";

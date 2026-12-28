@@ -29,9 +29,9 @@ public partial class Job{
   long[][] result=new long[lines.Length][];
   for(int i=0;i<lines.Length;i++){
    string[] parts=lines[i].Split(',');
-   if(parts.Length!=6)return null;
-   var row=new long[6];
-   for(int k=0;k<6;k++)if(!long.TryParse(parts[k],out row[k])||row[k]<0)return null;
+   if(parts.Length!=6&&parts.Length!=7)return null;
+   var row=new long[parts.Length];
+   for(int k=0;k<parts.Length;k++)if(!long.TryParse(parts[k],out row[k])||row[k]<0)return null;
    if(row[2]==0||row[5]>1)return null;
    result[i]=row;
   }

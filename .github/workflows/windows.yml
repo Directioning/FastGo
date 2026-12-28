@@ -22,3 +22,9 @@ jobs:
       - name: Protocol and rate regressions
         shell: pwsh
         run: ./test.ps1
+      - name: Queue and HTTP recovery regressions
+        shell: pwsh
+        run: ./integration.ps1
+      - name: BT request window regression
+        shell: pwsh
+        run: python -I -B test-bt-window.py
