@@ -78,6 +78,33 @@ public partial class Job {
                 if(h!=IntPtr.Zero)CryptReleaseContext(h,0);
             }
         }
+        // 增量 MD4：drainer 写盘的同时喂数据，分块写满即得校验结果，
+        // 不再把刚写下的 9.5 MiB 从磁盘读回重算（回环实测读回校验
+        // 与写盘争抢缓存/IO，是上一轮 eD2k 速度回退的主要嫌疑）。
+        // 校验的是收到的数据本身；已有续传数据仍走 PartMatches 读盘校验。
+        sealed class IncrementalDigest:IDisposable{
+            IntPtr ctx=IntPtr.Zero,hash=IntPtr.Zero;
+            internal IncrementalDigest(){
+                if(!CryptAcquireContext(out ctx,null,null,1,0xf0000000)||
+                   !CryptCreateHash(ctx,0x8002,IntPtr.Zero,0,out hash)){
+                    Dispose();throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+                }
+            }
+            internal void Feed(byte[] data,int n){
+                if(n>0&&!CryptHashData(hash,data,n,0))
+                    throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+            }
+            internal byte[] Finish(){
+                int size=16;var result=new byte[size];
+                if(!CryptGetHashParam(hash,2,result,ref size,0))
+                    throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+                return result;
+            }
+            public void Dispose(){
+                if(hash!=IntPtr.Zero){CryptDestroyHash(hash);hash=IntPtr.Zero;}
+                if(ctx!=IntPtr.Zero){CryptReleaseContext(ctx,0);ctx=IntPtr.Zero;}
+            }
+        }
         void Status(string s){if(active>0)return;job.phases[0]=job.info=s;}
         void Check(){if(job.stop||finished)throw new OperationCanceledException();}
         void Progress(long n){job.bytes=job.chunks[0]=n;}
@@ -540,7 +567,7 @@ public partial class Job {
                     if(src.banned)return;
                     // 上次校验若抛错退出，由任一活跃来源在这里重试推进。
                     CommitReady(f);
-                    Piece piece=Claim(f,available);
+                    Piece piece=Claim(f,available,src);
                     if(piece==null){
                         lock(sync){
                             for(long pos=(f.Length/Part+1)*Part;pos<length;pos+=Part){
@@ -562,7 +589,9 @@ public partial class Job {
                                     Monitor.Wait(sync,100);
                                 continue;
                             }
+                            if(src.banned){Recycle(data);continue;}
                             src.useful+=data.Length;piece.data=data;piece.from=src;accepted=true;
+                            windowBytes+=data.Length;
                         }
                         // 写盘与分块校验由单个 drainer 推进，校验读盘+MD4 在锁外；
                         // 本来源不等待校验结果，立刻去认领下一块。
@@ -591,115 +620,149 @@ public partial class Job {
         readonly SortedDictionary<long,Piece> window=new SortedDictionary<long,Piece>();
         // draining 保证同一时刻只有一个线程推进写盘/校验，防重复校验同一块。
         bool draining;
-        long verifyingPart=-1;
-        // 已写满但尚未校验成功的分块。校验抛错时保留，下个来源重试，
-        // 避免 verifiedThrough 跳过一个从未校验的分块。
-        long pendingVerify=-1;
-        // 每个待校验分块的数据来源与字节数，校验失败时据此记坏账。
+        // 窗口中已收到未写盘的字节数，背压判断用。只在 sync 锁内增减：
+        // 接受 Piece 时加，drainer 写盘移除时减。
+        long windowBytes;
+        // 每个待校验分块的数据来源与字节数，校验失败时据此归因。
         readonly Dictionary<long,Dictionary<Source,long>> partSources=new Dictionary<long,Dictionary<Source,long>>();
         readonly HashSet<IPAddress> bannedIps=new HashSet<IPAddress>();
+        // 混合来源分块校验失败后登记的待隔离分块：下次重下该块时只允许
+        // 一个来源供应（retryOwner，带租约防来源断开后死锁），使第二次
+        // 失败可归因到单一来源。混合失败本身不累计处罚，避免误封好源。
+        readonly HashSet<long> failedParts=new HashSet<long>();
+        readonly Dictionary<long,Tuple<IPAddress,DateTime>> retryOwner=new Dictionary<long,Tuple<IPAddress,DateTime>>();
+        // 当前正在写盘的分块的增量哈希状态。hashedThrough 是已喂入哈希
+        // 的连续字节末端；分块含续传已有字节时，先把已有前缀读入哈希。
+        IncrementalDigest partDigest;
+        long digestPart=-1,hashedThrough;
         volatile string headNote;
         long headIndex=-1;
-        DateTime headSince;
-        // 把窗口头部连续 Piece 写盘；到达分块边界时在锁外校验。
-        // 校验失败只截断坏块本身：窗口里后续分块的 Piece 全部保留，
-        // Claim 会优先补认领被截断出的缺口，不再 window.Clear() 全丢。
-        void CommitReady(FileStream f){
-            while(true){
-                long verifyFrom=-1;
-                byte[] table=null;
-                lock(sync){
-                    if(draining)return;
-                    if(pendingVerify>=0){
-                        verifyFrom=pendingVerify;
-                        verifyingPart=verifyFrom;
-                        draining=true;
-                        table=hashes;
-                        f.Flush(false);
-                    }else{
-                    Piece current;
-                    while(window.TryGetValue(f.Length,out current)&&current.data!=null){
-                        long partStart=current.start/Part*Part;
-                        Dictionary<Source,long> contributors;
-                        if(!partSources.TryGetValue(partStart,out contributors))
-                            partSources[partStart]=contributors=new Dictionary<Source,long>();
-                        if(current.from!=null){
-                            long already;
-                            contributors.TryGetValue(current.from,out already);
-                            contributors[current.from]=already+current.data.Length;
-                        }
-                        f.Position=current.start;
-                        f.Write(current.data,0,current.data.Length);
-                        window.Remove(current.start);Recycle(current.data);
-                        Progress(f.Length);
-                        if(f.Length%Part==0||f.Length==length){
-                            verifyFrom=partStart;
-                            break;
-                        }
-                    }
-                    job.info=job.phases[0]="正在下载 · "+active+" 个来源 · 分块 "+Math.Min(f.Length/Part+1,(length+Part-1)/Part);
-                    if(verifyFrom<0){
-                        Monitor.PulseAll(sync);
-                        return;
-                    }
-                    pendingVerify=verifyFrom;
-                    verifyingPart=verifyFrom;
-                    draining=true;
-                    table=hashes;
-                    // 校验走独立读句柄，先把写缓冲交给操作系统再释放锁。
-                    f.Flush(false);
-                    }
+        DateTime headSince,headChecked;
+        void ResetDigest(){
+            if(partDigest!=null){partDigest.Dispose();partDigest=null;}
+            digestPart=-1;hashedThrough=0;
+        }
+        // 确保增量哈希覆盖到 piece.start：新分块时建哈希，若分块前部是
+        // 本次会话前已有字节（loadedLength 以内），把该前缀从磁盘读入。
+        void EnsureDigest(FileStream f,long partStart,long upto){
+            if(digestPart!=partStart){
+                ResetDigest();
+                partDigest=new IncrementalDigest();
+                digestPart=partStart;hashedThrough=partStart;
+            }
+            if(hashedThrough<upto){
+                // 只会发生在分块前部已有续传数据时，量级小于一个分块。
+                long saved=f.Position;
+                var buf=verifyBuffer??(verifyBuffer=new byte[Part]);
+                f.Position=hashedThrough;
+                while(hashedThrough<upto){
+                    int read=f.Read(buf,0,(int)Math.Min(buf.Length,upto-hashedThrough));
+                    if(read==0)throw new IOException("分块长度错误");
+                    partDigest.Feed(buf,read);hashedThrough+=read;
                 }
-                bool ok;
-                try{
-                    using(var input=new FileStream(partial,FileMode.Open,FileAccess.Read,FileShare.ReadWrite,65536))
-                        ok=PartMatches(input,verifyFrom,table);
-                }catch{
-                    lock(sync){draining=false;verifyingPart=-1;Monitor.PulseAll(sync);}
-                    throw;
-                }
-                lock(sync){
-                    draining=false;
-                    verifyingPart=-1;
-                    pendingVerify=-1;
-                    Dictionary<Source,long> contributors;
-                    partSources.TryGetValue(verifyFrom,out contributors);
-                    partSources.Remove(verifyFrom);
-                    if(ok){
-                        verifiedThrough=verifyFrom+Math.Min(Part,length-verifyFrom);
-                        if(f.Length==length)finished=true;
-                        Monitor.PulseAll(sync);
-                        // 继续写校验期间缓冲的后续 Piece。
-                        continue;
-                    }
-                    f.SetLength(verifyFrom);
-                    Progress(verifyFrom);
-                    PenalizePart(verifyFrom,contributors);
-                    job.info=job.phases[0]="分块校验失败，已丢弃损坏分块并重新下载";
-                    Monitor.PulseAll(sync);
-                    return;
-                }
+                f.Position=saved;
             }
         }
-        // 坏块来源记账：扣回 useful、降分、冷却；累计 2 次本任务拉黑该 IP。
-        // 分块含本次会话前已有字节时不记账，避免冤枉新来源。
-        void PenalizePart(long verifyFrom,Dictionary<Source,long> contributors){
-            if(contributors==null||verifyFrom<loadedLength)return;
-            foreach(var entry in contributors){
-                Source src=entry.Key;
-                src.useful=Math.Max(0,src.useful-entry.Value);
-                // 分块级 MD4 无法定位是哪一块 Piece 坏的。只给供应了
-                // 半个分块以上的主力来源记坏账并累计拉黑，其余来源只
-                // 短暂冷却，避免一个坏源连累同分块的正常来源被误封。
-                bool major=entry.Value>=Part/2;
-                if(major)src.badParts++;
-                src.score-=1000000.0*Math.Max(1,src.badParts);
-                DateTime cooldown=DateTime.UtcNow.AddSeconds(major?60*src.badParts:30);
-                if(cooldown>src.after)src.after=cooldown;
-                if(major&&src.badParts>=2){
-                    src.banned=true;
-                    bannedIps.Add(src.endpoint.Address);
+        // 把窗口头部连续 Piece 写盘并增量哈希，到达分块边界即比对 MD4。
+        // 校验失败只截断坏块本身：窗口里后续分块的 Piece 全部保留，
+        // Claim 会优先补认领被截断出的缺口，不再 window.Clear() 全丢。
+        // 每写一个 Piece 就释放一次锁，让来源的接受/认领不被整块写盘阻塞。
+        void CommitReady(FileStream f){
+            lock(sync){
+                if(draining)return;
+                draining=true;
+            }
+            try{
+                while(true){
+                    bool progressed=false,failed=false;
+                    lock(sync){
+                        Piece current;
+                        if(window.TryGetValue(f.Length,out current)&&current.data!=null){
+                            progressed=true;
+                            long partStart=current.start/Part*Part;
+                            Dictionary<Source,long> contributors;
+                            if(!partSources.TryGetValue(partStart,out contributors))
+                                partSources[partStart]=contributors=new Dictionary<Source,long>();
+                            if(current.from!=null){
+                                long already;
+                                contributors.TryGetValue(current.from,out already);
+                                contributors[current.from]=already+current.data.Length;
+                            }
+                            EnsureDigest(f,partStart,current.start);
+                            f.Position=current.start;
+                            f.Write(current.data,0,current.data.Length);
+                            partDigest.Feed(current.data,current.data.Length);
+                            hashedThrough=current.end;
+                            window.Remove(current.start);
+                            windowBytes-=current.data.Length;
+                            Recycle(current.data);
+                            Progress(f.Length);
+                            if(f.Length%Part==0||f.Length==length){
+                                byte[] table=hashes;
+                                bool ok=partDigest.Finish().SequenceEqual(
+                                    table.Skip((int)(partStart/Part)*16).Take(16));
+                                ResetDigest();
+                                partSources.TryGetValue(partStart,out contributors);
+                                partSources.Remove(partStart);
+                                if(ok){
+                                    verifiedThrough=partStart+Math.Min(Part,length-partStart);
+                                    failedParts.Remove(partStart);
+                                    retryOwner.Remove(partStart);
+                                    job.info=job.phases[0]="正在下载 · "+active+" 个来源 · 分块 "+Math.Min(f.Length/Part+1,(length+Part-1)/Part);
+                                    if(f.Length==length)finished=true;
+                                }else{
+                                    f.SetLength(partStart);
+                                    Progress(partStart);
+                                    PenalizePart(partStart,contributors);
+                                    // 截断后该块全部字节都将重新下载，
+                                    // 后续失败不再受已有字节免责影响。
+                                    if(loadedLength>partStart)loadedLength=partStart;
+                                    job.info=job.phases[0]="分块校验失败，已丢弃损坏分块并重新下载";
+                                    failed=true;
+                                }
+                            }
+                            Monitor.PulseAll(sync);
+                        }
+                    }
+                    if(failed||!progressed)return;
                 }
+            }finally{
+                lock(sync){draining=false;Monitor.PulseAll(sync);}
+            }
+        }
+        // 坏块归因与处罚。分块级 MD4 无法定位是哪块 Piece 坏的：
+        // - 单一来源供应了该块全部新字节：可归因，记坏账，累计 2 次
+        //   拉黑。按实际供应比例判断而非固定半块字节数，小文件
+        //   （如 4,000,000 字节）全坏源供应同样能记账。
+        // - 混合来源：不累计处罚、不冷却好源，登记待隔离分块，下次
+        //   重下时由 Claim 限制为单一来源供应，第二次失败即可归因。
+        // - 分块含本次会话前已有字节：不记账，避免冤枉新来源；
+        //   截断重下后 loadedLength 已回退，隔离重试可正常归因。
+        // 拉黑范围：只封该 Source 端点与本任务内同 IP 的新来源
+        // （Offer 跳过 bannedIps）；已建立的同 IP 其他连接不强制断开，
+        // 避免误伤共享出口（NAT）后的其他用户，它们若供应坏块会
+        // 各自走归因流程。被封来源在途 Piece 在接受时会被丢弃。
+        void PenalizePart(long partStart,Dictionary<Source,long> contributors){
+            if(contributors==null||contributors.Count==0)return;
+            long partLength=Math.Min(Part,length-partStart);
+            long supplied=contributors.Values.Sum();
+            foreach(var entry in contributors)
+                entry.Key.useful=Math.Max(0,entry.Key.useful-entry.Value);
+            if(partStart<loadedLength)return;
+            if(contributors.Count>1||supplied<partLength){
+                // 混合供应或供应不完整（其余字节来源不明）：隔离重试。
+                failedParts.Add(partStart);
+                retryOwner.Remove(partStart);
+                return;
+            }
+            Source src=contributors.Keys.First();
+            src.badParts++;
+            src.score-=1000000.0*src.badParts;
+            DateTime cooldown=DateTime.UtcNow.AddSeconds(60*src.badParts);
+            if(cooldown>src.after)src.after=cooldown;
+            if(src.badParts>=2){
+                src.banned=true;
+                bannedIps.Add(src.endpoint.Address);
             }
         }
         static bool Has(byte[] map,long offset){
@@ -709,6 +772,8 @@ public partial class Job {
         // 队头分块长时间无来源时明确提示，避免用户以为死机。
         // 完整乱序落盘不在本轮范围，设计见 docs/muse-optimization-notes.md。
         void NoteHead(FileStream f,byte[] available){
+            if((DateTime.UtcNow-headChecked).TotalSeconds<1)return;
+            headChecked=DateTime.UtcNow;
             long index=f.Length/Part;
             if(index!=headIndex){headIndex=index;headSince=DateTime.UtcNow;headNote=null;}
             if((DateTime.UtcNow-headSince).TotalSeconds<30)return;
@@ -721,25 +786,48 @@ public partial class Job {
             else if(headCovered)
                 headNote=null;
         }
-        Piece Claim(FileStream f,byte[] available){
+        // 待隔离分块只允许一个来源供应，第二次失败才能归因。
+        // 租约 60 秒：供应者断开后其他来源可接管，避免死锁。
+        bool CanClaim(Source src,long start){
+            long partStart=start/Part*Part;
+            if(!failedParts.Contains(partStart))return true;
+            Tuple<IPAddress,DateTime> owner;
+            if(!retryOwner.TryGetValue(partStart,out owner)||owner.Item2<DateTime.UtcNow){
+                retryOwner[partStart]=Tuple.Create(src.endpoint.Address,DateTime.UtcNow.AddSeconds(60));
+                return true;
+            }
+            if(owner.Item1.Equals(src.endpoint.Address)){
+                retryOwner[partStart]=Tuple.Create(owner.Item1,DateTime.UtcNow.AddSeconds(60));
+                return true;
+            }
+            return false;
+        }
+        Piece Claim(FileStream f,byte[] available,Source src){
             lock(sync){
                 while(!finished&&!job.stop){
                     long next=f.Length;
                     if(next>=length)return null;
                     NoteHead(f,available);
+                    // 背压：窗口已积压超过约 1.5 个分块时，非队头 Piece
+                    // 暂停认领，等 drainer 写盘推进后再继续。上一轮校验
+                    // 移出锁后来源无限制超前下载，窗口长期满载、工作集
+                    // 峰值涨约 70 MiB 且速度回退；队头/缺口 Piece 不受
+                    // 背压限制，保证 drainer 永远有活干、不会饿死。
+                    bool backpressure=windowBytes>=Part*3/2;
                     // 校验失败截断后，窗口里保留着后续分块的 Piece，文件头部
                     // 出现缺口。缺口必须优先认领，否则只会越下越靠后、头部
                     // 永远补不上。缺口上界取窗口首个 Piece 的起点。
                     long firstStart=window.Count>0?window.Values.First().start:length;
                     // 缺口认领不受窗口上限约束：窗口被后续 Piece 占满时
                     // 恰恰最需要先补头部，否则窗口永远排不出去。
-                    if(firstStart>next&&Has(available,next)){
+                    if(firstStart>next&&Has(available,next)&&CanClaim(src,next)){
                         long boundary=Math.Min(length,(next/Part+1)*Part);
                         var gap=new Piece{start=next,end=Math.Min(Math.Min(next+3L*Block,boundary),firstStart),since=DateTime.UtcNow,owners=1};
                         window.Add(next,gap);return gap;
                     }
                     foreach(var piece in window.Values){
-                        if(piece.owners==0&&piece.data==null&&Has(available,piece.start)){
+                        if(piece.owners==0&&piece.data==null&&Has(available,piece.start)&&CanClaim(src,piece.start)
+                           &&(!backpressure||piece.start<f.Length+Part)){
                             piece.owners=1;piece.since=DateTime.UtcNow;return piece;
                         }
                         next=Math.Max(next,piece.end);
@@ -747,20 +835,21 @@ public partial class Job {
                     // Rescue a straggler before it fills the entire reorder buffer.
                     if(window.Count>=8&&job.kbLimit==0&&GlobalKB==0){
                         var head=window.Values.First();
-                        if(head.owners==1&&head.data==null&&Has(available,head.start)&&
+                        if(head.owners==1&&head.data==null&&Has(available,head.start)&&CanClaim(src,head.start)&&
                            (DateTime.UtcNow-head.since).TotalMilliseconds>=140&&window.Values.Count(p=>p.data!=null)>=6){
                             head.owners++;return head;
                         }
                     }
                     // Keep fast peers busy across part boundaries. Commit and verify in order.
-                    if(next<length&&window.Count<(Turbo?36:8)&&Has(available,next)){
+                    if(next<length&&window.Count<(Turbo?36:8)&&Has(available,next)&&CanClaim(src,next)
+                       &&(!backpressure||next<f.Length+Part)){
                         long boundary=Math.Min(length,(next/Part+1)*Part);
                         var part=new Piece{start=next,end=Math.Min(next+3L*Block,boundary),since=DateTime.UtcNow,owners=1};
                         window.Add(next,part);return part;
                     }
                     if(window.Count==0||!Has(available,f.Length)&&!Has(available,next))return null;
                     var first=window.Values.First();
-                    if(first.data==null&&first.owners==1&&Has(available,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
+                    if(first.data==null&&first.owners==1&&Has(available,first.start)&&CanClaim(src,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
                         first.owners++;return first;
                     }
                     Monitor.Wait(sync,50);
@@ -770,7 +859,7 @@ public partial class Job {
         }
         readonly Stack<byte[]> freePieces=new Stack<byte[]>();
         void Recycle(byte[] data){
-            if(data.Length==3*Block&&freePieces.Count<(Turbo?16:4))freePieces.Push(data);
+            if(data.Length==3*Block&&freePieces.Count<(Turbo?40:8))freePieces.Push(data);
         }
         byte[] Fetch(TcpClient c,Piece piece,ref byte[] packetBuffer,Source src){
             bool wide=piece.end>uint.MaxValue;

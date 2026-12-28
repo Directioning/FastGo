@@ -103,19 +103,80 @@ def fingerprint(ti,root):
         result.append([st.st_size,st.st_mtime_ns,st.st_ino])
     return result
 
+def file_ranges(ti):
+    files=ti.file_storage() if hasattr(ti,"file_storage") else ti.files()
+    return [(files.file_offset(i),files.file_offset(i)+files.file_size(i))
+            for i in range(files.num_files())]
+
 def restore_pieces(path,params,root):
+    """Return 'loaded', 'partial' or False.
+
+    v1 snapshots are trusted only when every file fingerprint matches
+    exactly. v2 snapshots additionally record each file's identity
+    (inode), size at snapshot time and final size. Periodic checkpoints
+    are followed by more writes, so mtime (and size, while the file is
+    still growing) legitimately change after the snapshot; the old
+    exact-fingerprint rule then rejected every periodic snapshot and
+    forced a full recheck. With v2, when identity still matches and
+    the file has not shrunk below its snapshot size, only the pieces
+    that were already verified at snapshot time are trusted. Pieces
+    completed after the snapshot stay 0 in the bitmap, so libtorrent
+    re-downloads/re-verifies that range instead of trusting it.
+    Pieces overlapping a file whose identity changed are cleared.
+    Anything else falls back to libtorrent's full check. The residual
+    risk is a same-size, same-inode external overwrite of already
+    verified pieces between snapshot and restart; that cannot be
+    distinguished from our own writes by stat alone and is accepted
+    for personal use (documented in docs/muse-optimization-notes.md).
+    """
     import json
     try:
         ti=params.ti
         if not ti or not path.is_file() or path.stat().st_size>8388608:return False
         data=json.loads(path.read_bytes())
-        if data["v"]!=1 or data["hash"]!=str(ti.info_hashes().get_best()):return False
-        if data["files"]!=fingerprint(ti,root) or None in data["files"]:return False
+        if data["hash"]!=str(ti.info_hashes().get_best()):return False
         bits=data["pieces"]
         if zlib.crc32(bits.encode("ascii"))!=data["crc"]:return False
         if not isinstance(bits,str) or len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return False
-        params.have_pieces=[x=="1" for x in bits]
-        return True
+        if data["v"]==1:
+            if data["files"]!=fingerprint(ti,root) or None in data["files"]:return False
+            params.have_pieces=[x=="1" for x in bits]
+            return "loaded"
+        if data["v"]!=2:return False
+        saved=data["files"]
+        ranges=file_ranges(ti)
+        if len(saved)!=len(ranges):return False
+        current=fingerprint(ti,root)
+        bad=set()
+        exact=True
+        for i,(entry,cur) in enumerate(zip(saved,current)):
+            if entry is None:
+                # File did not exist at snapshot time; snapshot pieces
+                # covering it must be 0, enforced below via bad set.
+                if cur is not None:bad.add(i)
+                continue
+            snap_size,ino,final_size,mtime=entry
+            if cur is None or cur[2]!=ino or cur[0]<snap_size or cur[0]>final_size:
+                bad.add(i)
+                exact=False
+            elif cur[0]!=snap_size or cur[1]!=mtime:
+                exact=False
+        have=[x=="1" for x in bits]
+        if bad:
+            plen=ti.piece_length()
+            total=sum(end-start for start,end in ranges) if ranges else 0
+            for piece in range(ti.num_pieces()):
+                if not have[piece]:continue
+                lo=piece*plen
+                hi=min(lo+plen,total) if total else lo+plen
+                for i in bad:
+                    start,end=ranges[i]
+                    if lo<end and start<hi:
+                        have[piece]=False
+                        break
+        if not any(have):return False
+        params.have_pieces=have
+        return "loaded" if exact and not bad else "partial"
     except (OSError,RuntimeError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         return False
 
@@ -133,7 +194,14 @@ def checkpoint(sess,h,path,root):
                 ti=h.torrent_file()
                 bits="".join("1" if b else "0" for b in alert.params.have_pieces)
                 if len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return
-                data=dict(v=1,hash=str(ti.info_hashes().get_best()),files=fingerprint(ti,root),pieces=bits,crc=zlib.crc32(bits.encode("ascii")))
+                ranges=file_ranges(ti)
+                files=[]
+                for entry,(start,end) in zip(fingerprint(ti,root),ranges):
+                    if entry is None:
+                        files.append(None)
+                    else:
+                        files.append([entry[0],entry[2],end-start,entry[1]])
+                data=dict(v=2,hash=str(ti.info_hashes().get_best()),files=files,pieces=bits,crc=zlib.crc32(bits.encode("ascii")))
                 tmp=path.with_suffix(".fastresume.new")
                 with tmp.open("w",encoding="utf8") as f:
                     json.dump(data,f)
@@ -143,7 +211,6 @@ def checkpoint(sess,h,path,root):
                 return
     except (OSError,RuntimeError,ValueError,TypeError,AttributeError,OverflowError):
         return
-
 
 def main():
     magnet, folder, limit=sys.argv[1:4]
@@ -256,7 +323,9 @@ def main():
     sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.25","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
-    if not trial and restore_pieces(resume,p,out):emit("resume","loaded")
+    if not trial:
+        restored=restore_pieces(resume,p,out)
+        if restored:emit("resume",restored)
     # Some builds cache the queue ceiling at handshake. Set it before adding
     # explicit WAN sources. Keep the default ceiling for LAN and open swarms.
     initial_cap=512 if prefer_tcp and not lan_peers and not limit else 1500
