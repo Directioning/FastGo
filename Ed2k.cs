@@ -33,7 +33,7 @@ public partial class Job {
         readonly string partial, hashFile;
         volatile byte[] hashes;
         sealed class Session { public uint id; public IPEndPoint server; public TcpClient hub; }
-        sealed class Source { public Session session; public IPEndPoint endpoint; public bool asked,answered,busy,waiting,legacy,banned; public int attempts,badParts; public long useful; public long resumeAt; public double score; public DateTime after; public byte[] available; }
+        sealed class Source { public Session session; public IPEndPoint endpoint; public bool asked,answered,busy,waiting,legacy,banned,slow; public int attempts,badParts; public long useful; public long resumeAt; public double score; public DateTime after; public byte[] available; }
         readonly ushort port=(ushort)new Random().Next(20000,60000);
         // Public eD2k endpoints from the emule-security.org server.met snapshot.
         static readonly string[] Servers={
@@ -567,7 +567,10 @@ public partial class Job {
                     if(src.banned)return;
                     // 上次校验若抛错退出，由任一活跃来源在这里重试推进。
                     CommitReady(f);
-                    Piece piece=Claim(f,available,src);
+                    bool adaptive=Turbo && job.kbLimit==0 && GlobalKB==0;
+                    // Give unmeasured and slow peers one block. Promote fast peers to three.
+                    int batch=adaptive && (src.useful==0 || src.slow) ? Block : 3*Block;
+                    Piece piece=Claim(f,available,src,batch);
                     if(piece==null){
                         lock(sync){
                             for(long pos=(f.Length/Part+1)*Part;pos<length;pos+=Part){
@@ -577,7 +580,11 @@ public partial class Job {
                         return;
                     }
                     try{
+                        long started=System.Diagnostics.Stopwatch.GetTimestamp();
                         byte[] data=Fetch(c,piece,ref packetBuffer,src);
+                        double seconds=(System.Diagnostics.Stopwatch.GetTimestamp()-started)/(double)System.Diagnostics.Stopwatch.Frequency;
+                        if(adaptive && data.Length>=Block)
+                            src.slow=data.Length<seconds*(src.slow?384:192)*1024;
                         bool accepted=false;
                         lock(sync){
                             Piece current;
@@ -852,7 +859,7 @@ public partial class Job {
                 if(mine.Count>0)Monitor.PulseAll(sync);
             }
         }
-        Piece Claim(FileStream f,byte[] available,Source src){
+        Piece Claim(FileStream f,byte[] available,Source src,int batch){
             lock(sync){
                 while(!finished&&!job.stop){
                     long next=f.Length;
@@ -872,7 +879,7 @@ public partial class Job {
                     // 恰恰最需要先补头部，否则窗口永远排不出去。
                     if(firstStart>next&&Has(available,next)&&CanClaim(src,next)){
                         long boundary=Math.Min(length,(next/Part+1)*Part);
-                        var gap=new Piece{start=next,end=Math.Min(Math.Min(next+3L*Block,boundary),firstStart),since=DateTime.UtcNow,owners=1};
+                        var gap=new Piece{start=next,end=Math.Min(Math.Min(next+batch,boundary),firstStart),since=DateTime.UtcNow,owners=1};
                         window.Add(next,gap);return gap;
                     }
                     foreach(var piece in window.Values){
@@ -894,7 +901,7 @@ public partial class Job {
                     if(next<length&&window.Count<(Turbo?36:8)&&Has(available,next)&&CanClaim(src,next)
                        &&(!backpressure||next<f.Length+Part)){
                         long boundary=Math.Min(length,(next/Part+1)*Part);
-                        var part=new Piece{start=next,end=Math.Min(next+3L*Block,boundary),since=DateTime.UtcNow,owners=1};
+                        var part=new Piece{start=next,end=Math.Min(next+batch,boundary),since=DateTime.UtcNow,owners=1};
                         window.Add(next,part);return part;
                     }
                     if(window.Count==0||!Has(available,f.Length)&&!Has(available,next))return null;
@@ -974,7 +981,7 @@ public partial class Job {
                     bool scanning=true;
                     var discover=Task.Factory.StartNew(()=>{
                         try{
-                            Parallel.ForEach(Servers.Distinct(),new ParallelOptions{MaxDegreeOfParallelism=Turbo?3:2},(address,state)=>{
+                            Parallel.ForEach(Servers.Distinct(),new ParallelOptions{MaxDegreeOfParallelism=Turbo?6:2},(address,state)=>{
                                 lock(pool)if(finished||job.stop||pool.Count>=cap*3){state.Stop();return;}
                                 TcpClient hub=null;
                                 try{
@@ -1020,16 +1027,22 @@ public partial class Job {
                                     src.busy=true;src.resumeAt=0;src.attempts++;
                                 }
                                 Status("连接来源 · "+Interlocked.Increment(ref peers));
-                                long before=src.useful;
+                                bool transient=false;long before=src.useful;
                                 var elapsed=System.Diagnostics.Stopwatch.StartNew();
                                 try{using(var c=Connect(src.endpoint))TransferFrom(c,f,src);}
-                                catch(Exception ex){if(!finished&&!job.stop)last=ex.Message;}
+                                catch(Exception ex){
+                                    transient=ex is SocketException || ex is EndOfStreamException || ex.InnerException is SocketException;
+                                    if(!finished&&!job.stop)last=ex.Message;
+                                }
                                 finally{
                                     lock(pool){
                                         src.busy=false;src.waiting=false;Diagnostics();
                                         src.score=(src.useful-before)/Math.Max(1.0,elapsed.Elapsed.TotalSeconds)/src.attempts-1000000.0*src.badParts;
                                         if(src.useful>before&&src.badParts==0)Remember(src,src.score);
-                                        if(src.banned||bannedIps.ContainsKey(src.endpoint.Address)||(src.useful==before&&src.resumeAt==0))src.attempts=3;
+                                        if(src.banned||bannedIps.ContainsKey(src.endpoint.Address))src.attempts=3;
+                                        else if(transient && Turbo && src.useful==before && src.attempts==1 && active>0 && src.badParts==0)
+                                            src.after=DateTime.UtcNow.AddSeconds(20);
+                                        else if(src.useful==before&&src.resumeAt==0)src.attempts=3;
                                         else{
                                             // 不要覆盖坏块惩罚设置的冷却时间。
                                             DateTime retry=DateTime.UtcNow.AddSeconds(3*src.attempts);

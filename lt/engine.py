@@ -367,11 +367,13 @@ def main():
             # A URL may now point to different content. Only a magnet pins identity.
             if not is_magnet and any(out.iterdir()):
                 raise RuntimeError("种子缓存损坏，已保留下载数据。请恢复原种子缓存后重试。") from exc
+    fast_discovery=False
     if is_magnet:
         p=lt.parse_magnet_uri(magnet)
         if cached is not None and cached.info_hashes()==p.info_hashes:
             p.ti=cached
         if not p.trackers and not (p.ti and p.ti.priv()):
+            fast_discovery=not trial and not limit and not p.peers and os.environ.get('FASTGO_BT_TURBO')=='1'
             p.trackers=["udp://tracker.opentrackr.org:1337/announce","udp://open.stealth.si:80/announce","http://tracker.opentrackr.org:1337/announce"]
     else:
         p=lt.add_torrent_params()
@@ -422,12 +424,17 @@ def main():
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
     prefer_tcp=lan_peers or multiport or 1<=len(endpoints)<=4
     tcp_head_start=4 if lan_peers else 1.5
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.25","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.26","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
     if not trial:
         restored=restore_pieces(resume,p,out)
         if restored:emit("resume",restored)
+    # Parallelize only FastGo defaults, never override a supplied tracker list.
+    if fast_discovery:
+        sess.apply_settings({"announce_to_all_trackers":True,"announce_to_all_tiers":True,
+            "torrent_connect_boost":60,"connection_speed":50,"connections_limit":240,
+            "peer_connect_timeout":9,"handshake_timeout":8,"whole_pieces_threshold":0})
     # Some builds cache the queue ceiling at handshake. Set it before adding
     # explicit WAN sources. Keep the default ceiling for LAN and open swarms.
     initial_cap=512 if prefer_tcp and not lan_peers and not limit else 1500
