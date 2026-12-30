@@ -4,7 +4,7 @@ try:
 except (ImportError, OSError) as exc:
     print(str(exc), file=sys.stderr, flush=True)
     sys.exit(71)
-import time, pathlib, os, threading, json, zlib
+import time, pathlib, os, threading, json, zlib, hashlib
 wire=os.environ.pop("FASTGO_BT_PROTOCOL","")=="1"
 def emit(kind,*fields,flush=True):
     if wire:
@@ -103,19 +103,182 @@ def fingerprint(ti,root):
         result.append([st.st_size,st.st_mtime_ns,st.st_ino])
     return result
 
+def file_ranges(ti):
+    files=ti.file_storage() if hasattr(ti,"file_storage") else ti.files()
+    return [(files.file_offset(i),files.file_offset(i)+files.file_size(i))
+            for i in range(files.num_files())]
+
+def piece_hash_bytes(ti,piece):
+    """Return the torrent's 20-byte SHA-1 for a piece, or None.
+
+    The bundled libtorrent binding returns raw bytes from
+    hash_for_piece(); comparing str(bytes) against a hexdigest can
+    never match (Codex round-3 retest: every piece in a changed file
+    was cleared, partial never fired, correctness only held via the
+    full-check fallback). Accept raw bytes-like values and 40-char
+    hex strings from other bindings; anything else returns None so
+    the caller refuses the snapshot instead of trusting it.
+    """
+    value=ti.hash_for_piece(piece)
+    if isinstance(value,str):
+        try:value=bytes.fromhex(value.strip())
+        except ValueError:return None
+    else:
+        try:value=bytes(memoryview(value))
+        except (TypeError,ValueError):return None
+    return value if len(value)==20 else None
+
+def verify_snapshot_pieces(ti,root,ranges,have,changed):
+    """Re-hash snapshot-verified pieces that overlap changed files.
+
+    A periodic checkpoint is followed by more writes, so mtime/size
+    legitimately change; stat alone cannot distinguish our own writes
+    from an external same-length overwrite of an already verified
+    piece (Codex reproduced: flip one byte in a completed piece,
+    keep identity and length, engine reported 100% with a wrong
+    SHA-256). When a file's fingerprint differs from the snapshot,
+    every trusted piece overlapping it is checked against the
+    torrent's piece hash; mismatches are cleared so libtorrent
+    re-downloads them. Pieces in unchanged files stay trusted, and
+    an exact fingerprint match skips this entirely (fast loaded).
+    Reading back verified data is the accepted cost of a checkpoint
+    followed by more writes: still far cheaper than re-downloading.
+    Returns False if verification is impossible (caller must fall
+    back to libtorrent's full check rather than trust the bitmap).
+    """
+    files=ti.file_storage() if hasattr(ti,"file_storage") else ti.files()
+    plen=ti.piece_length()
+    total=sum(end-start for start,end in ranges)
+    handles={}
+    try:
+        for piece in range(ti.num_pieces()):
+            if not have[piece]:continue
+            lo=piece*plen
+            hi=min(lo+plen,total)
+            if not any(lo<ranges[i][1] and ranges[i][0]<hi for i in changed):
+                continue
+            digest=hashlib.sha1()
+            pos=lo
+            ok=True
+            while pos<hi:
+                index=next((i for i,(start,end) in enumerate(ranges)
+                            if start<=pos<end),None)
+                if index is None:
+                    ok=False;break
+                start,end=ranges[index]
+                take=min(hi,end)-pos
+                if hasattr(files,"pad_file") and files.pad_file(index):
+                    digest.update(b"\0"*take)
+                else:
+                    handle=handles.get(index)
+                    if handle is None:
+                        handle=open((root/files.file_path(index)).resolve(),"rb")
+                        handles[index]=handle
+                    handle.seek(pos-start)
+                    remaining=take
+                    while remaining>0:
+                        chunk=handle.read(min(1024*1024,remaining))
+                        if not chunk:
+                            ok=False;break
+                        digest.update(chunk)
+                        remaining-=len(chunk)
+                    if not ok:break
+                pos+=take
+            expected=piece_hash_bytes(ti,piece)
+            if expected is None:
+                # Unknown hash type from the binding: cannot verify,
+                # refuse the whole snapshot (full libtorrent check).
+                return False
+            if not ok or digest.digest()!=expected:
+                have[piece]=False
+        return True
+    except (OSError,RuntimeError,ValueError,AttributeError,OverflowError):
+        return False
+    finally:
+        for handle in handles.values():
+            try:handle.close()
+            except OSError:pass
+
 def restore_pieces(path,params,root):
+    """Return 'loaded', 'partial' or False.
+
+    v1 snapshots are trusted only when every file fingerprint matches
+    exactly. v2 snapshots additionally record each file's identity
+    (inode), size at snapshot time and final size. Periodic checkpoints
+    are followed by more writes, so mtime (and size, while the file is
+    still growing) legitimately change after the snapshot; the old
+    exact-fingerprint rule then rejected every periodic snapshot and
+    forced a full recheck. With v2, when identity still matches and
+    the file has not shrunk below its snapshot size, only the pieces
+    that were already verified at snapshot time are trusted. Pieces
+    completed after the snapshot stay 0 in the bitmap, so libtorrent
+    re-downloads/re-verifies that range instead of trusting it.
+    Pieces overlapping a file whose identity changed are cleared.
+    When a file's size/mtime differ from the snapshot (our own writes
+    after a checkpoint, or an external same-length overwrite -- stat
+    cannot tell them apart), trusted pieces overlapping that file
+    are re-hashed against the torrent piece hashes before being
+    believed; see verify_snapshot_pieces. Only an exact fingerprint
+    match trusts the bitmap without reading data back. Anything
+    else falls back to libtorrent's full check.
+    """
     import json
     try:
         ti=params.ti
         if not ti or not path.is_file() or path.stat().st_size>8388608:return False
         data=json.loads(path.read_bytes())
-        if data["v"]!=1 or data["hash"]!=str(ti.info_hashes().get_best()):return False
-        if data["files"]!=fingerprint(ti,root) or None in data["files"]:return False
+        if data["hash"]!=str(ti.info_hashes().get_best()):return False
         bits=data["pieces"]
         if zlib.crc32(bits.encode("ascii"))!=data["crc"]:return False
         if not isinstance(bits,str) or len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return False
-        params.have_pieces=[x=="1" for x in bits]
-        return True
+        if data["v"]==1:
+            if data["files"]!=fingerprint(ti,root) or None in data["files"]:return False
+            params.have_pieces=[x=="1" for x in bits]
+            return "loaded"
+        if data["v"]!=2:return False
+        saved=data["files"]
+        ranges=file_ranges(ti)
+        if len(saved)!=len(ranges):return False
+        current=fingerprint(ti,root)
+        bad=set()
+        changed=set()
+        exact=True
+        for i,(entry,cur) in enumerate(zip(saved,current)):
+            if entry is None:
+                # File did not exist at snapshot time; snapshot pieces
+                # covering it must be 0, enforced below via bad set.
+                if cur is not None:bad.add(i)
+                continue
+            snap_size,ino,final_size,mtime=entry
+            if cur is None or cur[2]!=ino or cur[0]<snap_size or cur[0]>final_size:
+                bad.add(i)
+                exact=False
+            elif cur[0]!=snap_size or cur[1]!=mtime:
+                changed.add(i)
+                exact=False
+        have=[x=="1" for x in bits]
+        if bad:
+            plen=ti.piece_length()
+            total=sum(end-start for start,end in ranges) if ranges else 0
+            for piece in range(ti.num_pieces()):
+                if not have[piece]:continue
+                lo=piece*plen
+                hi=min(lo+plen,total) if total else lo+plen
+                for i in bad:
+                    start,end=ranges[i]
+                    if lo<end and start<hi:
+                        have[piece]=False
+                        break
+        if changed and any(have):
+            # Fingerprint moved since the snapshot: do not trust the
+            # bitmap for pieces in changed files until their hashes
+            # check out. If we cannot verify, refuse the snapshot
+            # entirely and let libtorrent do its full check.
+            if not verify_snapshot_pieces(ti,root,ranges,have,changed):
+                return False
+        if not any(have):return False
+        params.have_pieces=have
+        return "loaded" if exact and not bad else "partial"
     except (OSError,RuntimeError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         return False
 
@@ -133,7 +296,14 @@ def checkpoint(sess,h,path,root):
                 ti=h.torrent_file()
                 bits="".join("1" if b else "0" for b in alert.params.have_pieces)
                 if len(bits)!=ti.num_pieces() or set(bits)!={"0","1"}:return
-                data=dict(v=1,hash=str(ti.info_hashes().get_best()),files=fingerprint(ti,root),pieces=bits,crc=zlib.crc32(bits.encode("ascii")))
+                ranges=file_ranges(ti)
+                files=[]
+                for entry,(start,end) in zip(fingerprint(ti,root),ranges):
+                    if entry is None:
+                        files.append(None)
+                    else:
+                        files.append([entry[0],entry[2],end-start,entry[1]])
+                data=dict(v=2,hash=str(ti.info_hashes().get_best()),files=files,pieces=bits,crc=zlib.crc32(bits.encode("ascii")))
                 tmp=path.with_suffix(".fastresume.new")
                 with tmp.open("w",encoding="utf8") as f:
                     json.dump(data,f)
@@ -143,7 +313,6 @@ def checkpoint(sess,h,path,root):
                 return
     except (OSError,RuntimeError,ValueError,TypeError,AttributeError,OverflowError):
         return
-
 
 def main():
     magnet, folder, limit=sys.argv[1:4]
@@ -198,11 +367,13 @@ def main():
             # A URL may now point to different content. Only a magnet pins identity.
             if not is_magnet and any(out.iterdir()):
                 raise RuntimeError("种子缓存损坏，已保留下载数据。请恢复原种子缓存后重试。") from exc
+    fast_discovery=False
     if is_magnet:
         p=lt.parse_magnet_uri(magnet)
         if cached is not None and cached.info_hashes()==p.info_hashes:
             p.ti=cached
         if not p.trackers and not (p.ti and p.ti.priv()):
+            fast_discovery=not trial and not limit and not p.peers and os.environ.get('FASTGO_BT_TURBO')=='1'
             p.trackers=["udp://tracker.opentrackr.org:1337/announce","udp://open.stealth.si:80/announce","http://tracker.opentrackr.org:1337/announce"]
     else:
         p=lt.add_torrent_params()
@@ -253,10 +424,17 @@ def main():
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
     prefer_tcp=lan_peers or multiport or 1<=len(endpoints)<=4
     tcp_head_start=4 if lan_peers else 1.5
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.25","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.26","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
-    if not trial and restore_pieces(resume,p,out):emit("resume","loaded")
+    if not trial:
+        restored=restore_pieces(resume,p,out)
+        if restored:emit("resume",restored)
+    # Parallelize only FastGo defaults, never override a supplied tracker list.
+    if fast_discovery:
+        sess.apply_settings({"announce_to_all_trackers":True,"announce_to_all_tiers":True,
+            "torrent_connect_boost":60,"connection_speed":50,"connections_limit":240,
+            "peer_connect_timeout":9,"handshake_timeout":8,"whole_pieces_threshold":0})
     # Some builds cache the queue ceiling at handshake. Set it before adding
     # explicit WAN sources. Keep the default ceiling for LAN and open swarms.
     initial_cap=512 if prefer_tcp and not lan_peers and not limit else 1500
@@ -285,6 +463,10 @@ def main():
     previous={}
     active=0
     restore_retry=None
+    # 定期保存快速续传：强杀/断电后不必全量重校验。checkpoint() 内部
+    # 已是临时文件+fsync+原子替换，失败静默保留上一份。
+    last_checkpoint=start
+    checkpoint_done=None
     resets=0
     reset_after=start+25
     try:
@@ -411,6 +593,20 @@ def main():
                 tmp.write_bytes(lt.bencode({b"info":lt.bdecode(h.torrent_file().info_section())}))
                 os.replace(tmp,cache)
                 saved=True
+            # 每 60 秒或每新增 256 MiB 已校验数据保存一次快速续传。
+            # checkpoint 最多等 4 秒告警，放在进度上报前不影响暂停/退出
+            # 路径（finally 里仍会再保存一次最新状态）。
+            if not trial and s.has_metadata and not s.paused and not s.is_seeding:
+                if checkpoint_done is None:
+                    checkpoint_done=s.total_wanted_done
+                    last_checkpoint=now
+                elif (s.total_wanted_done>checkpoint_done
+                        and s.total_wanted_done<s.total_wanted
+                        and (now-last_checkpoint>=60
+                             or s.total_wanted_done-checkpoint_done>=256*1024*1024)):
+                    checkpoint(sess,h,resume,out)
+                    last_checkpoint=time.monotonic()
+                    checkpoint_done=s.total_wanted_done
             emit("progress",int(time.monotonic()-start),s.total_wanted_done,s.total_wanted,s.download_payload_rate,s.num_peers,s.num_seeds,s.total_payload_download,s.total_payload_upload,min(active,s.num_peers),breakdown,flush=True)
             if s.is_seeding and s.has_metadata:
                 if not trial:

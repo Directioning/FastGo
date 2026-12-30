@@ -33,7 +33,7 @@ public partial class Job {
         readonly string partial, hashFile;
         volatile byte[] hashes;
         sealed class Session { public uint id; public IPEndPoint server; public TcpClient hub; }
-        sealed class Source { public Session session; public IPEndPoint endpoint; public bool asked,answered,busy,waiting,legacy; public int attempts; public long useful; public long resumeAt; public double score; public DateTime after; }
+        sealed class Source { public Session session; public IPEndPoint endpoint; public bool asked,answered,busy,waiting,legacy,banned,slow; public int attempts,badParts; public long useful; public long resumeAt; public double score; public DateTime after; public byte[] available; }
         readonly ushort port=(ushort)new Random().Next(20000,60000);
         // Public eD2k endpoints from the emule-security.org server.met snapshot.
         static readonly string[] Servers={
@@ -76,6 +76,33 @@ public partial class Job {
             }finally{
                 if(hash!=IntPtr.Zero)CryptDestroyHash(hash);
                 if(h!=IntPtr.Zero)CryptReleaseContext(h,0);
+            }
+        }
+        // 增量 MD4：drainer 写盘的同时喂数据，分块写满即得校验结果，
+        // 不再把刚写下的 9.5 MiB 从磁盘读回重算（回环实测读回校验
+        // 与写盘争抢缓存/IO，是上一轮 eD2k 速度回退的主要嫌疑）。
+        // 校验的是收到的数据本身；已有续传数据仍走 PartMatches 读盘校验。
+        sealed class IncrementalDigest:IDisposable{
+            IntPtr ctx=IntPtr.Zero,hash=IntPtr.Zero;
+            internal IncrementalDigest(){
+                if(!CryptAcquireContext(out ctx,null,null,1,0xf0000000)||
+                   !CryptCreateHash(ctx,0x8002,IntPtr.Zero,0,out hash)){
+                    Dispose();throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+                }
+            }
+            internal void Feed(byte[] data,int n){
+                if(n>0&&!CryptHashData(hash,data,n,0))
+                    throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+            }
+            internal byte[] Finish(){
+                int size=16;var result=new byte[size];
+                if(!CryptGetHashParam(hash,2,result,ref size,0))
+                    throw new InvalidOperationException("Windows 无法校验 eD2k 文件");
+                return result;
+            }
+            public void Dispose(){
+                if(hash!=IntPtr.Zero){CryptDestroyHash(hash);hash=IntPtr.Zero;}
+                if(ctx!=IntPtr.Zero){CryptReleaseContext(ctx,0);ctx=IntPtr.Zero;}
             }
         }
         void Status(string s){if(active>0)return;job.phases[0]=job.info=s;}
@@ -215,24 +242,35 @@ public partial class Job {
             verifiedThrough=end;deferred=0;
         }
         byte[] verifyBuffer;
+        // 只读盘算 MD4，不推进任何状态。下载中的分块校验在 sync 锁外调用它，
+        // 避免一次 9.5 MiB 读盘+哈希阻塞所有来源的提交与认领；调用方负责
+        // 在锁内推进 verifiedThrough 或截断坏块。verifyBuffer 只被单个
+        // 校验者使用（draining 标志保证），顺序校验路径同理。
+        bool PartMatches(Stream input,long from,byte[] table){
+            int n=(int)Math.Min(Part,length-from);
+            var buf=verifyBuffer??(verifyBuffer=new byte[Part]);
+            input.Position=from;
+            for(int i=0;i<n;){
+                int read=input.Read(buf,i,n-i);
+                if(read==0)throw new IOException("分块长度错误");
+                i+=read;
+            }
+            return Digest(buf,n).SequenceEqual(table.Skip((int)(from/Part)*16).Take(16));
+        }
         void CheckPart(FileStream f,long from,byte[] table){
             Check();
             if(from!=verifiedThrough)throw new InvalidDataException("分块校验顺序异常");
             int n=(int)Math.Min(Part,length-from);
-            var buf=verifyBuffer??(verifyBuffer=new byte[Part]);
-            f.Position=from;
-            for(int i=0;i<n;){
-                int read=f.Read(buf,i,n-i);
-                if(read==0)throw new IOException("分块长度错误");
-                i+=read;
-            }
-            if(!Digest(buf,n).SequenceEqual(table.Skip((int)(from/Part)*16).Take(16))){
+            if(!PartMatches(f,from,table)){
                 f.SetLength(from);Progress(from);throw new InvalidDataException("分块校验失败，已丢弃损坏分块");
             }
             verifiedThrough=from+n;
         }
+        long loadedLength;
         void Load(FileStream f){
             if(f.Length>length)throw new IOException("临时文件长度错误");
+            // 本次会话开始前已有的字节若校验失败，不能把账算到新来源头上。
+            loadedLength=f.Length;
             if(hashes==null&&File.Exists(hashFile)&&new FileInfo(hashFile).Length<=1048576){
                 var cached=File.ReadAllBytes(hashFile);
                 if(ValidSet(cached))hashes=cached;
@@ -406,14 +444,14 @@ public partial class Job {
         void Diagnostics(){
             lock(pool){
                 job.peerStats="服务器 "+connected+" · 来源 "+pool.Count+" · 交换 "+exchanged;
-                job.edDiagnostics=job.peerStats+" · Kad "+kadState+" · 缓存 "+cached+" · 排队 "+pool.Values.Count(x=>x.waiting)+" · 通道 "+active;
+                job.edDiagnostics=job.peerStats+" · Kad "+kadState+" · 缓存 "+cached+" · 排队 "+pool.Values.Count(x=>x.waiting)+" · 通道 "+active+(headNote==null?"":" · "+headNote);
             }
         }
         void Offer(Session session,IEnumerable<IPEndPoint> entries,bool sx){
             lock(pool){
                 foreach(var ep in entries){
                     if(pool.Count>=(Turbo?100:36)||finished||job.stop)break;
-                    if(pool.ContainsKey(ep))continue;
+                    if(pool.ContainsKey(ep)||bannedIps.ContainsKey(ep.Address))continue;
                     if(sx&&pool.Keys.Any(x=>x.Address.Equals(ep.Address))&&!IPAddress.IsLoopback(ep.Address))continue;
                     pool.Add(ep,new Source{session=session,endpoint=ep});
                     if(sx)exchanged++;
@@ -485,11 +523,11 @@ public partial class Job {
                         else Send(c,Extended,0x83,w=>{w.Write((byte)4);w.Write((ushort)0);w.Write(key);});
                     }
                 }
-                if(p.op==0x59&&length<=Part&&Same(p.data))available=new byte[0];
+                if(p.op==0x59&&length<=Part&&Same(p.data))available=src.available=new byte[0];
                 if(p.op==0x50&&Same(p.data)&&p.data.Length>=18){
                     int count=BitConverter.ToUInt16(p.data,16);
                     if(count!=0&&p.data.Length<18+(count+7)/8)throw new InvalidDataException();
-                    available=count==0?new byte[0]:p.data.Skip(18).ToArray();
+                    available=src.available=count==0?new byte[0]:p.data.Skip(18).ToArray();
                 }
                 if(p.op==0x52&&Same(p.data)&&p.data.Length>=18&&hashes==null){
                     byte[] set=p.data.Skip(18).ToArray();
@@ -526,7 +564,13 @@ public partial class Job {
             try{
                 while(true){
                     Check();
-                    Piece piece=Claim(f,available);
+                    if(src.banned)return;
+                    // 上次校验若抛错退出，由任一活跃来源在这里重试推进。
+                    CommitReady(f);
+                    bool adaptive=Turbo && job.kbLimit==0 && GlobalKB==0;
+                    // Give unmeasured and slow peers one block. Promote fast peers to three.
+                    int batch=adaptive && (src.useful==0 || src.slow) ? Block : 3*Block;
+                    Piece piece=Claim(f,available,src,batch);
                     if(piece==null){
                         lock(sync){
                             for(long pos=(f.Length/Part+1)*Part;pos<length;pos+=Part){
@@ -536,7 +580,12 @@ public partial class Job {
                         return;
                     }
                     try{
+                        long started=System.Diagnostics.Stopwatch.GetTimestamp();
                         byte[] data=Fetch(c,piece,ref packetBuffer,src);
+                        double seconds=(System.Diagnostics.Stopwatch.GetTimestamp()-started)/(double)System.Diagnostics.Stopwatch.Frequency;
+                        if(adaptive && data.Length>=Block)
+                            src.slow=data.Length<seconds*(src.slow?384:192)*1024;
+                        bool accepted=false;
                         lock(sync){
                             Piece current;
                             if(!window.TryGetValue(piece.start,out current)||current!=piece||piece.data!=null){
@@ -547,23 +596,25 @@ public partial class Job {
                                     Monitor.Wait(sync,100);
                                 continue;
                             }
-                            bool advances=piece.start==f.Length;
-                            src.useful+=data.Length;piece.data=data;
-                            while(window.TryGetValue(f.Length,out current)&&current.data!=null){
-                                f.Position=current.start;
-                                f.Write(current.data,0,current.data.Length);
-                                window.Remove(current.start);Recycle(current.data);
-                                
-                                Progress(f.Length);
-                                if(f.Length%Part==0||f.Length==length){
-                                    try{CheckPart(f,f.Length-current.data.Length-current.start%Part,hashes);}
-                                    catch{window.Clear();throw;}
-                                }
+                            if(src.banned){Recycle(data);continue;}
+                            // 隔离分块的接受侧同样按 IP 把关：认领后租约
+                            // 被其他 IP 接管的在途数据直接丢弃，防止混合
+                            // 供应绕过 Claim 的单源隔离。
+                            long piecePart=piece.start/Part*Part;
+                            Tuple<IPAddress,DateTime> lease;
+                            if(failedParts.Contains(piecePart)
+                               &&retryOwner.TryGetValue(piecePart,out lease)
+                               &&lease.Item2>=DateTime.UtcNow
+                               &&!lease.Item1.Equals(src.endpoint.Address)){
+                                Recycle(data);continue;
                             }
-                            job.info=job.phases[0]="正在下载 · "+active+" 个来源 · 分块 "+Math.Min(f.Length/Part+1,(length+Part-1)/Part);
-                            if(f.Length==length)finished=true;
-                            if(advances)Monitor.PulseAll(sync);
+                            src.useful+=data.Length;piece.data=data;piece.from=src;accepted=true;
+                            windowBytes+=data.Length;
+                            Monitor.PulseAll(sync);
                         }
+                        // 写盘与分块校验由单个 drainer 推进，校验读盘+MD4 在锁外；
+                        // 本来源不等待校验结果，立刻去认领下一块。
+                        if(accepted)CommitReady(f);
                     }finally{
                         lock(sync){
                             Piece current;
@@ -583,41 +634,291 @@ public partial class Job {
             public DateTime since;
             public int owners;
             public byte[] data; public int credited;
+            public Source from;
         }
         readonly SortedDictionary<long,Piece> window=new SortedDictionary<long,Piece>();
+        // draining 保证同一时刻只有一个线程推进写盘/校验，防重复校验同一块。
+        bool draining;
+        // 窗口中已收到未写盘的字节数，背压判断用。只在 sync 锁内增减：
+        // 接受 Piece 时加，drainer 写盘移除时减。
+        long windowBytes;
+        // 每个待校验分块的数据来源与字节数，校验失败时据此归因。
+        readonly Dictionary<long,Dictionary<Source,long>> partSources=new Dictionary<long,Dictionary<Source,long>>();
+        // 封禁 IP 集合：Offer 与池内调度在 pool 锁内读，PenalizePart
+        // 在 sync 锁内写，普通 HashSet 并发读写不安全。用并发字典
+        // 当集合，避免引入 pool/sync 反向锁顺序（Codex 第四轮复核）。
+        readonly ConcurrentDictionary<IPAddress,byte> bannedIps=new ConcurrentDictionary<IPAddress,byte>();
+        // 可归因坏块按 IP 累计（与租约、归因、拉黑同粒度）：同 IP
+        // 轮换端口各供一轮坏块也要累计到封禁，不能靠换端口清零
+        // （Codex 第三轮复测反例）。每个可归因失败块对该 IP 只记
+        // 一次，同块多端口共同供应不重复计数。只对可归因（单一
+        // IP 供整块）的失败计数，混合块不记，NAT 误伤面不变。
+        readonly Dictionary<IPAddress,int> badPartsByIp=new Dictionary<IPAddress,int>();
+        // 混合来源分块校验失败后登记的待隔离分块：下次重下该块时只允许
+        // 一个来源供应（retryOwner，带租约防来源断开后死锁），使第二次
+        // 失败可归因到单一来源。混合失败本身不累计处罚，避免误封好源。
+        readonly HashSet<long> failedParts=new HashSet<long>();
+        readonly Dictionary<long,Tuple<IPAddress,DateTime>> retryOwner=new Dictionary<long,Tuple<IPAddress,DateTime>>();
+        // 当前正在写盘的分块的增量哈希状态。hashedThrough 是已喂入哈希
+        // 的连续字节末端；分块含续传已有字节时，先把已有前缀读入哈希。
+        IncrementalDigest partDigest;
+        long digestPart=-1,hashedThrough;
+        volatile string headNote;
+        long headIndex=-1;
+        DateTime headSince,headChecked;
+        void ResetDigest(){
+            if(partDigest!=null){partDigest.Dispose();partDigest=null;}
+            digestPart=-1;hashedThrough=0;
+        }
+        // 确保增量哈希覆盖到 piece.start：新分块时建哈希，若分块前部是
+        // 本次会话前已有字节（loadedLength 以内），把该前缀从磁盘读入。
+        void EnsureDigest(FileStream f,long partStart,long upto){
+            if(digestPart!=partStart){
+                ResetDigest();
+                partDigest=new IncrementalDigest();
+                digestPart=partStart;hashedThrough=partStart;
+            }
+            if(hashedThrough<upto){
+                // 只会发生在分块前部已有续传数据时，量级小于一个分块。
+                long saved=f.Position;
+                var buf=verifyBuffer??(verifyBuffer=new byte[Part]);
+                f.Position=hashedThrough;
+                while(hashedThrough<upto){
+                    int read=f.Read(buf,0,(int)Math.Min(buf.Length,upto-hashedThrough));
+                    if(read==0)throw new IOException("分块长度错误");
+                    partDigest.Feed(buf,read);hashedThrough+=read;
+                }
+                f.Position=saved;
+            }
+        }
+        // 把窗口头部连续 Piece 写盘并增量哈希，到达分块边界即比对 MD4。
+        // 校验失败只截断坏块本身：窗口里后续分块的 Piece 全部保留，
+        // Claim 会优先补认领被截断出的缺口，不再 window.Clear() 全丢。
+        // 每写一个 Piece 就释放一次锁，让来源的接受/认领不被整块写盘阻塞。
+        void CommitReady(FileStream f){
+            lock(sync){
+                if(draining)return;
+                draining=true;
+            }
+            try{
+                while(true){
+                    bool progressed=false,failed=false;
+                    lock(sync){
+                        Piece current;
+                        if(window.TryGetValue(f.Length,out current)&&current.data!=null){
+                            progressed=true;
+                            long partStart=current.start/Part*Part;
+                            Dictionary<Source,long> contributors;
+                            if(!partSources.TryGetValue(partStart,out contributors))
+                                partSources[partStart]=contributors=new Dictionary<Source,long>();
+                            if(current.from!=null){
+                                long already;
+                                contributors.TryGetValue(current.from,out already);
+                                contributors[current.from]=already+current.data.Length;
+                            }
+                            EnsureDigest(f,partStart,current.start);
+                            f.Position=current.start;
+                            f.Write(current.data,0,current.data.Length);
+                            partDigest.Feed(current.data,current.data.Length);
+                            hashedThrough=current.end;
+                            window.Remove(current.start);
+                            windowBytes-=current.data.Length;
+                            Recycle(current.data);
+                            Progress(f.Length);
+                            if(f.Length%Part==0||f.Length==length){
+                                byte[] table=hashes;
+                                bool ok=partDigest.Finish().SequenceEqual(
+                                    table.Skip((int)(partStart/Part)*16).Take(16));
+                                ResetDigest();
+                                partSources.TryGetValue(partStart,out contributors);
+                                partSources.Remove(partStart);
+                                if(ok){
+                                    verifiedThrough=partStart+Math.Min(Part,length-partStart);
+                                    failedParts.Remove(partStart);
+                                    retryOwner.Remove(partStart);
+                                    job.info=job.phases[0]="正在下载 · "+active+" 个来源 · 分块 "+Math.Min(f.Length/Part+1,(length+Part-1)/Part);
+                                    if(f.Length==length)finished=true;
+                                }else{
+                                    f.SetLength(partStart);
+                                    Progress(partStart);
+                                    PenalizePart(partStart,contributors);
+                                    // 截断后该块全部字节都将重新下载，
+                                    // 后续失败不再受已有字节免责影响。
+                                    if(loadedLength>partStart)loadedLength=partStart;
+                                    job.info=job.phases[0]="分块校验失败，已丢弃损坏分块并重新下载";
+                                    failed=true;
+                                }
+                            }
+                            Monitor.PulseAll(sync);
+                        }
+                    }
+                    if(failed||!progressed)return;
+                }
+            }finally{
+                lock(sync){draining=false;Monitor.PulseAll(sync);}
+            }
+        }
+        // 坏块归因与处罚。分块级 MD4 无法定位是哪块 Piece 坏的。
+        // 归因粒度统一为 IP，与隔离租约（retryOwner）、拉黑
+        // （bannedIps）一致：同一 IP 的多个端口视为同一来源，
+        // 否则隔离重试时同 IP 双端口供应会被判成混合、永远归因
+        // 不了（Codex 复测：127.0.0.1:1234 认领后 :5678 仍获准，
+        // 租约本身是 IP 粒度，但贡献计数原先是端点粒度）。
+        // - 单一 IP 供应了该块全部新字节：可归因，该 IP 的全部
+        //   供应端点记坏账，累计 2 次拉黑该 IP。按实际供应量
+        //   判断而非固定半块字节数，小文件（如 4,000,000 字节）
+        //   全坏源供应同样能记账。
+        // - 多个 IP 混合供应：不累计处罚、不冷却好源，登记待隔离
+        //   分块，下次重下时由 Claim 限制为单一 IP 供应，第二次
+        //   失败即可归因。
+        // - 分块含本次会话前已有字节：不记账，避免冤枉新来源；
+        //   截断重下后 loadedLength 已回退，隔离重试可正常归因。
+        // 拉黑范围：封该 IP 的供应端点与本任务内同 IP 的新来源
+        // （Offer 跳过 bannedIps）；已建立的同 IP 其他连接不强制
+        // 断开，避免误伤共享出口（NAT）后的其他用户，它们若供应
+        // 坏块会各自走归因流程。被封来源在途 Piece 在接受时丢弃。
+        void PenalizePart(long partStart,Dictionary<Source,long> contributors){
+            if(contributors==null||contributors.Count==0)return;
+            long partLength=Math.Min(Part,length-partStart);
+            long supplied=contributors.Values.Sum();
+            foreach(var entry in contributors)
+                entry.Key.useful=Math.Max(0,entry.Key.useful-entry.Value);
+            if(partStart<loadedLength)return;
+            var ips=new HashSet<IPAddress>(contributors.Keys.Select(x=>x.endpoint.Address));
+            if(ips.Count>1||supplied<partLength){
+                // 多 IP 混合供应或供应不完整（其余字节来源不明）：隔离重试。
+                failedParts.Add(partStart);
+                retryOwner.Remove(partStart);
+                return;
+            }
+            IPAddress ip=contributors.Keys.First().endpoint.Address;
+            int badCount;
+            badPartsByIp.TryGetValue(ip,out badCount);
+            badPartsByIp[ip]=++badCount;
+            foreach(Source src in contributors.Keys){
+                src.badParts=badCount;
+                src.score-=1000000.0*src.badParts;
+                DateTime cooldown=DateTime.UtcNow.AddSeconds(60*src.badParts);
+                if(cooldown>src.after)src.after=cooldown;
+                if(src.badParts>=2){
+                    src.banned=true;
+                    bannedIps.TryAdd(ip,0);
+                }
+            }
+        }
         static bool Has(byte[] map,long offset){
             int index=(int)(offset/Part);
             return map.Length==0||(index/8<map.Length&&(map[index/8]&(1<<(index%8)))!=0);
         }
-        Piece Claim(FileStream f,byte[] available){
+        // 队头分块长时间无来源时明确提示，避免用户以为死机。
+        // 完整乱序落盘不在本轮范围，设计见 docs/muse-optimization-notes.md。
+        void NoteHead(FileStream f,byte[] available){
+            if((DateTime.UtcNow-headChecked).TotalSeconds<1)return;
+            headChecked=DateTime.UtcNow;
+            long index=f.Length/Part;
+            if(index!=headIndex){headIndex=index;headSince=DateTime.UtcNow;headNote=null;}
+            if((DateTime.UtcNow-headSince).TotalSeconds<30)return;
+            long headStart=index*Part;
+            bool headCovered=Has(available,headStart)||window.Values.Any(x=>x.start<headStart+Part&&(x.data!=null||x.owners>0));
+            bool futureCovered=window.Values.Any(x=>x.start>=headStart+Part&&x.data!=null)
+                ||(headStart+Part<length&&Has(available,headStart+Part));
+            if(!headCovered&&futureCovered)
+                headNote="等待第 "+(index+1)+" 分块来源，后续分块已有来源覆盖";
+            else if(headCovered)
+                headNote=null;
+        }
+        // 待隔离分块只允许一个来源供应，第二次失败才能归因。
+        // 租约持有者是 IP（与贡献归因、拉黑同粒度）：同 IP 任意
+        // 端口视为同一来源可继续供应，其他 IP 一律拒绝。租约
+        // 60 秒：供应者断开后由 ReleaseRetryLease 释放或到期后
+        // 其他来源可接管，避免死锁。每次认领续租。
+        bool CanClaim(Source src,long start){
+            long partStart=start/Part*Part;
+            if(!failedParts.Contains(partStart))return true;
+            Tuple<IPAddress,DateTime> owner;
+            if(!retryOwner.TryGetValue(partStart,out owner)||owner.Item2<DateTime.UtcNow){
+                retryOwner[partStart]=Tuple.Create(src.endpoint.Address,DateTime.UtcNow.AddSeconds(60));
+                return true;
+            }
+            if(owner.Item1.Equals(src.endpoint.Address)){
+                retryOwner[partStart]=Tuple.Create(owner.Item1,DateTime.UtcNow.AddSeconds(60));
+                return true;
+            }
+            return false;
+        }
+        // 来源断开时释放其 IP 持有的隔离租约（同 IP 还有其他活跃
+        // 连接时不释放，由它们继续供应）。调用方不得持有 pool 锁，
+        // 避免与 sync 锁顺序交叉。
+        void ReleaseRetryLease(IPAddress ip){
+            bool otherActive;
+            lock(pool)otherActive=pool.Values.Any(x=>x.busy&&x.endpoint.Address.Equals(ip));
+            if(otherActive)return;
+            lock(sync){
+                var mine=retryOwner.Where(x=>x.Value.Item1.Equals(ip)).Select(x=>x.Key).ToList();
+                foreach(long part in mine)retryOwner.Remove(part);
+                if(mine.Count>0)Monitor.PulseAll(sync);
+            }
+        }
+        Piece Claim(FileStream f,byte[] available,Source src,int batch){
             lock(sync){
                 while(!finished&&!job.stop){
                     long next=f.Length;
                     if(next>=length)return null;
+                    NoteHead(f,available);
+                    // 背压：窗口已积压超过约 1.5 个分块时，非队头 Piece
+                    // 暂停认领，等 drainer 写盘推进后再继续。上一轮校验
+                    // 移出锁后来源无限制超前下载，窗口长期满载、工作集
+                    // 峰值涨约 70 MiB 且速度回退；队头/缺口 Piece 不受
+                    // 背压限制，保证 drainer 永远有活干、不会饿死。
+                    bool backpressure=windowBytes>=Part*3/2;
+                    // 校验失败截断后，窗口里保留着后续分块的 Piece，文件头部
+                    // 出现缺口。缺口必须优先认领，否则只会越下越靠后、头部
+                    // 永远补不上。缺口上界取窗口首个 Piece 的起点。
+                    long firstStart=window.Count>0?window.Values.First().start:length;
+                    // 缺口认领不受窗口上限约束：窗口被后续 Piece 占满时
+                    // 恰恰最需要先补头部，否则窗口永远排不出去。
+                    if(firstStart>next&&Has(available,next)&&CanClaim(src,next)){
+                        long boundary=Math.Min(length,(next/Part+1)*Part);
+                        var gap=new Piece{start=next,end=Math.Min(Math.Min(next+batch,boundary),firstStart),since=DateTime.UtcNow,owners=1};
+                        window.Add(next,gap);return gap;
+                    }
                     foreach(var piece in window.Values){
-                        if(piece.owners==0&&piece.data==null&&Has(available,piece.start)){
+                        if(piece.owners==0&&piece.data==null&&Has(available,piece.start)&&CanClaim(src,piece.start)
+                           &&(!backpressure||piece.start<f.Length+Part)){
                             piece.owners=1;piece.since=DateTime.UtcNow;return piece;
                         }
-                        next=piece.end;
+                        next=Math.Max(next,piece.end);
                     }
                     // Rescue a straggler before it fills the entire reorder buffer.
                     if(window.Count>=8&&job.kbLimit==0&&GlobalKB==0){
                         var head=window.Values.First();
-                        if(head.owners==1&&head.data==null&&Has(available,head.start)&&
+                        if(head.owners==1&&head.data==null&&Has(available,head.start)&&CanClaim(src,head.start)&&
                            (DateTime.UtcNow-head.since).TotalMilliseconds>=140&&window.Values.Count(p=>p.data!=null)>=6){
                             head.owners++;return head;
                         }
                     }
                     // Keep fast peers busy across part boundaries. Commit and verify in order.
-                    if(next<length&&window.Count<(Turbo?36:8)&&Has(available,next)){
+                    if(next<length&&window.Count<(Turbo?36:8)&&Has(available,next)&&CanClaim(src,next)
+                       &&(!backpressure||next<f.Length+Part)){
                         long boundary=Math.Min(length,(next/Part+1)*Part);
-                        var part=new Piece{start=next,end=Math.Min(next+3L*Block,boundary),since=DateTime.UtcNow,owners=1};
+                        var part=new Piece{start=next,end=Math.Min(next+batch,boundary),since=DateTime.UtcNow,owners=1};
                         window.Add(next,part);return part;
                     }
                     if(window.Count==0||!Has(available,f.Length)&&!Has(available,next))return null;
                     var first=window.Values.First();
-                    if(first.data==null&&first.owners==1&&Has(available,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
+                    if(first.data==null&&first.owners==1&&Has(available,first.start)&&CanClaim(src,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
                         first.owners++;return first;
+                    }
+                    // 无进展兜底：窗口头已有数据但无人 draining（例如
+                    // 上一个 drainer 写盘抛错退出、其余来源都在 Claim
+                    // 里等，尾部又无新 Piece 可认领）时，由等待者自己
+                    // 推进写盘，避免整任务停摆。lock(sync) 可重入，
+                    // CommitReady 内部的锁与此处同线程；这条恢复路径
+                    // 会短暂持锁写盘，属罕见情况，换取必然进展。
+                    Piece headPiece;
+                    if(!draining&&window.TryGetValue(f.Length,out headPiece)&&headPiece.data!=null){
+                        CommitReady(f);
+                        continue;
                     }
                     Monitor.Wait(sync,50);
                 }
@@ -626,7 +927,7 @@ public partial class Job {
         }
         readonly Stack<byte[]> freePieces=new Stack<byte[]>();
         void Recycle(byte[] data){
-            if(data.Length==3*Block&&freePieces.Count<(Turbo?16:4))freePieces.Push(data);
+            if(data.Length==3*Block&&freePieces.Count<(Turbo?40:8))freePieces.Push(data);
         }
         byte[] Fetch(TcpClient c,Piece piece,ref byte[] packetBuffer,Source src){
             bool wide=piece.end>uint.MaxValue;
@@ -680,7 +981,7 @@ public partial class Job {
                     bool scanning=true;
                     var discover=Task.Factory.StartNew(()=>{
                         try{
-                            Parallel.ForEach(Servers.Distinct(),new ParallelOptions{MaxDegreeOfParallelism=Turbo?3:2},(address,state)=>{
+                            Parallel.ForEach(Servers.Distinct(),new ParallelOptions{MaxDegreeOfParallelism=Turbo?6:2},(address,state)=>{
                                 lock(pool)if(finished||job.stop||pool.Count>=cap*3){state.Stop();return;}
                                 TcpClient hub=null;
                                 try{
@@ -717,28 +1018,41 @@ public partial class Job {
                                 Source src;
                                 lock(pool){
                                     var now=DateTime.UtcNow;
-                                    src=pool.Values.Where(x=>!x.busy&&x.attempts<3&&x.after<=now&&(job.bytes>=x.resumeAt))
+                                    src=pool.Values.Where(x=>!x.busy&&!x.banned&&!bannedIps.ContainsKey(x.endpoint.Address)&&x.attempts<3&&x.after<=now&&(job.bytes>=x.resumeAt))
                                         .OrderByDescending(x=>x.score).ThenBy(x=>x.attempts).FirstOrDefault();
                                     if(src==null){
-                                        if(!scanning&&!pool.Values.Any(x=>x.busy||(x.attempts<3&&(job.bytes>=x.resumeAt))))return;
+                                        if(!scanning&&!pool.Values.Any(x=>x.busy||(!x.banned&&!bannedIps.ContainsKey(x.endpoint.Address)&&x.attempts<3&&(job.bytes>=x.resumeAt))))return;
                                         Monitor.Wait(pool,250);continue;
                                     }
                                     src.busy=true;src.resumeAt=0;src.attempts++;
                                 }
                                 Status("连接来源 · "+Interlocked.Increment(ref peers));
-                                long before=src.useful;
+                                bool transient=false;long before=src.useful;
                                 var elapsed=System.Diagnostics.Stopwatch.StartNew();
                                 try{using(var c=Connect(src.endpoint))TransferFrom(c,f,src);}
-                                catch(Exception ex){if(!finished&&!job.stop)last=ex.Message;}
+                                catch(Exception ex){
+                                    transient=ex is SocketException || ex is EndOfStreamException || ex.InnerException is SocketException;
+                                    if(!finished&&!job.stop)last=ex.Message;
+                                }
                                 finally{
                                     lock(pool){
                                         src.busy=false;src.waiting=false;Diagnostics();
-                                        src.score=(src.useful-before)/Math.Max(1.0,elapsed.Elapsed.TotalSeconds)/src.attempts;
-                                        if(src.useful>before)Remember(src,src.score);
-                                        if(src.useful==before&&src.resumeAt==0)src.attempts=3;
-                                        else src.after=DateTime.UtcNow.AddSeconds(3*src.attempts);
+                                        src.score=(src.useful-before)/Math.Max(1.0,elapsed.Elapsed.TotalSeconds)/src.attempts-1000000.0*src.badParts;
+                                        if(src.useful>before&&src.badParts==0)Remember(src,src.score);
+                                        if(src.banned||bannedIps.ContainsKey(src.endpoint.Address))src.attempts=3;
+                                        else if(transient && Turbo && src.useful==before && src.attempts==1 && active>0 && src.badParts==0)
+                                            src.after=DateTime.UtcNow.AddSeconds(20);
+                                        else if(src.useful==before&&src.resumeAt==0)src.attempts=3;
+                                        else{
+                                            // 不要覆盖坏块惩罚设置的冷却时间。
+                                            DateTime retry=DateTime.UtcNow.AddSeconds(3*src.attempts);
+                                            if(retry>src.after)src.after=retry;
+                                        }
                                         Monitor.PulseAll(pool);
                                     }
+                                    // 断开即释放隔离租约（同 IP 无其他活跃
+                                    // 连接时），不必等 60 秒租约到期。
+                                    ReleaseRetryLease(src.endpoint.Address);
                                 }
                             }
                         });

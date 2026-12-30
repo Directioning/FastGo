@@ -68,6 +68,7 @@ public partial class Job{
   var si=new ProcessStartInfo(Path.Combine(dir,"python.exe"),"-I -B -X utf8 "+Q(Path.Combine(dir,"engine.py"))+" "+Q(url)+" "+Q(output)+" "+sent){
    UseShellExecute=false,CreateNoWindow=true,StandardErrorEncoding=System.Text.Encoding.UTF8,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,WorkingDirectory=dir};
   si.EnvironmentVariables["FASTGO_BT_PROTOCOL"]="1";
+  si.EnvironmentVariables["FASTGO_BT_TURBO"]=Turbo?"1":"0";
   si.EnvironmentVariables.Remove("FASTGO_BT_MIRROR");
   si.EnvironmentVariables.Remove("FASTGO_BT_MULTIPORT");
   if(btMultiPort)si.EnvironmentVariables["FASTGO_BT_MULTIPORT"]="1";

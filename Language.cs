@@ -31,7 +31,7 @@ partial class App {
   {"请勿把密码放在地址中，FTP 用户名在弹窗输入","Remove credentials from the URL. Enter your FTP username when prompted."},
   {"同一资源已在下载或排队，请查看已有任务。","This download is already active or queued."},
 
-  {"飞速下载器   /   2.3.25","DOWNLOADS   /   2.3.25"},{"低占用","Eco"},{"全速","Full speed"},{"工具与设置","Settings"},
+  {"飞速下载器   /   2.3.26","DOWNLOADS   /   2.3.26"},{"低占用","Eco"},{"全速","Full speed"},{"工具与设置","Settings"},
   {"新建下载","New task"},{"批量分隔：换行、空格、逗号或分号","Split by line, space, comma or semicolon"},
   {"打开种子","Torrent"},{"剪贴板下载提示  ·  开","Clipboard  ·  On"},{"剪贴板下载提示  ·  关","Clipboard  ·  Off"},
   {"粘贴","Paste"},{"＋ 添加下载","＋ Add"},{"分段","Parts"},{"并行","Jobs"},{"保存到","Save to"},{"选择目录","Browse"},{"代理","Proxy"},
@@ -57,7 +57,7 @@ partial class App {
  }
  void SetLocale(){
   english=opts.English;
-  Text=english?"FastGo 2.3.25  ·  Download Manager":"FastGo 2.3.25  ·  飞速下载器";
+  Text=english?"FastGo 2.3.26  ·  Download Manager":"FastGo 2.3.26  ·  飞速下载器";
   foreach(ComboBox box in new[]{filter,mode}){
    box.FormattingEnabled=true;box.Format-=FormatOption;box.Format+=FormatOption;box.Refresh();
   }
