@@ -424,7 +424,7 @@ def main():
     multiport=multiport or os.environ.pop("FASTGO_BT_MULTIPORT","")=="1"
     prefer_tcp=lan_peers or multiport or 1<=len(endpoints)<=4
     tcp_head_start=4 if lan_peers else 1.5
-    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.26","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
+    sess=lt.session({"allow_multiple_connections_per_ip":multiport,"listen_interfaces":"0.0.0.0:0,[::]:0","enable_upnp":False,"enable_natpmp":False,"enable_lsd":False,"connections_limit":180,"download_rate_limit":int(limit)*1024,"user_agent":"FastGo/2.3.27","enable_dht":True,"enable_outgoing_utp":not prefer_tcp,"enable_incoming_utp":True})
     sess.apply_settings({"upload_rate_limit":2097152,"request_timeout":25,"piece_timeout":12,"utp_connect_timeout":1200,"min_reconnect_time":15})
     resume=out.parent/(out.name+".fastresume")
     if not trial:
