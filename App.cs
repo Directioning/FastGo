@@ -140,11 +140,19 @@ partial class App:Form {
  if(j.state!="完成"&&j.state!="定时"&&j.state!="失败")j.state="暂停";if(j.state=="暂停"&&j.total>0&&j.bytes>0)j.info=((double)j.bytes/j.total).ToString("P1");Row(j);}}
  SetupCapture();HeaderStyle();EmptyState();
  NativeHint(links.Handle,0x1501,new IntPtr(1),"粘贴或拖入链接，按 Ctrl + Enter 添加");NativeHint(search.Handle,0x1501,new IntPtr(1),"搜索文件或地址");
+ if(!TestMode)Shown+=(s,e)=>{
+  if(ClearExitWarning(ExitLogDir()))MessageBox.Show(this,english?
+   "Settings could not be saved on the last exit. Check free space and folder permissions.":
+   "上次退出时设置未保存成功，请检查磁盘空间和目录权限。","FastGo");
+ };
  SetLocale();timer.Interval=400;timer.Tick+=(s,e)=>ClockTick();timer.Start();
  FormClosing+=(s,e)=>{
  if(!closing&&!quitting&&!TestMode&&opts.Tray&&e.CloseReason==CloseReason.UserClosing){
   e.Cancel=true;Hide();tray.ShowBalloonTip(1900,"FastGo 正在后台运行","双击托盘图标恢复，右键可完全退出。",ToolTipIcon.Info);return;}
- closing=true;try{StoreSettings();}catch{} armed=false;foreach(var j in jobs)Pause(j);
+ closing=true;
+ try{StoreSettings();ClearExitWarning(ExitLogDir());}
+ catch(Exception ex){RecordExitFailure(ExitLogDir(),ex);}
+ armed=false;foreach(var j in jobs)Pause(j);
  try{Save();}catch(IOException ex){
   e.Cancel=true;closing=false;
   MessageBox.Show(this,(english?"Could not save the queue. Check disk space and retry. ":"任务列表保存失败，请检查磁盘空间及权限后重新退出。")+ex.GetBaseException().Message,"FastGo");
@@ -264,6 +272,28 @@ partial class App:Form {
     "Queue unreadable. Started with an empty list. Original copies saved in ":"任务列表损坏，已启动空列表。下载文件未删除，原记录已保存在 ")+archive,"FastGo");
    return new List<Job>();
   }
+ }
+ static string ExitLogDir(){
+  return TestMode?Path.Combine(Application.StartupPath,"test-log"):
+   Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FastGo","log");
+ }
+ static void RecordExitFailure(string dir,Exception error){
+  try{
+   Directory.CreateDirectory(dir);
+   var cause=error.GetBaseException();
+   // Keep one diagnostic, without paths, URLs or serialized preferences.
+   string line=DateTime.UtcNow.ToString("o")+" StoreSettings "+cause.GetType().Name+" 0x"+cause.HResult.ToString("X8");
+   File.WriteAllText(Path.Combine(dir,"exit.pending"),line);
+   File.WriteAllText(Path.Combine(dir,"exit.log"),line);
+  }catch(Exception ex){Trace.TraceWarning("Exit diagnostic unavailable: "+ex.GetType().Name);}
+ }
+ static bool ClearExitWarning(string dir){
+  try{
+   string pending=Path.Combine(dir,"exit.pending");
+   if(!File.Exists(pending))return false;
+   File.Delete(pending);
+   return true;
+  }catch(Exception ex){Trace.TraceWarning("Exit marker unavailable: "+ex.GetType().Name);return false;}
  }
  static void WriteDurable(string file,string text){
   using(var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)){

@@ -20,6 +20,7 @@ class Perf {
  static long next;
  static readonly object sync=new object();
  static volatile bool slow,plain,denyRange;static int broken,mirrored;
+ static volatile int mirrorMode;
  static string digest;
  static string Hash(Stream stream){
   using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(stream));
@@ -33,15 +34,20 @@ class Perf {
    var stream=client.GetStream();
    var reader=new StreamReader(stream,Encoding.ASCII);
    string line;
-   int first=0,last=data.Length-1;
+   int first=0,last=data.Length-1,mode=0;
    while(!string.IsNullOrEmpty(line=reader.ReadLine())){
-    if(line.StartsWith("GET /mirror"))Interlocked.Increment(ref mirrored);var range=Regex.Match(line,@"^Range: bytes=(\d+)-(\d+)",RegexOptions.IgnoreCase);
+    if(line.StartsWith("GET /mirror")){mode=mirrorMode;Interlocked.Increment(ref mirrored);}var range=Regex.Match(line,@"^Range: bytes=(\d+)-(\d+)",RegexOptions.IgnoreCase);
     if(range.Success){first=int.Parse(range.Groups[1].Value);last=int.Parse(range.Groups[2].Value);}
    }
    bool normal=plain;if(normal){first=0;last=data.Length-1;}
    int rate=slow&&first==0&&last>0?1:8;
    Thread.Sleep(20);
    byte[] head=Encoding.ASCII.GetBytes("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "+first+"-"+last+"/"+data.Length+"\r\nContent-Length: "+(last-first+1)+"\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n");
+   if(mirrorMode==2){
+    string date=mode==2?"Tue, 02 Jan 2024 00:00:00 GMT":"Mon, 01 Jan 2024 00:00:00 GMT";
+    head=Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(head).Replace("ETag: \"v1\"","Last-Modified: "+date));
+   }else if(mode==1)head=Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(head).Replace("v1","v2"));
+   else if(mode==3)head=Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(head).Replace("ETag: \"v1\"\r\n",""));
    if(denyRange){
     if(last>0){var denied=Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");stream.Write(denied,0,denied.Length);return;}
     head=Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(head).Replace("v1","v2"));
@@ -58,7 +64,9 @@ class Perf {
      slot=Math.Max(Stopwatch.GetTimestamp(),next);
      next=slot+Stopwatch.Frequency*size/(32*M);
     }
-    Until(slot); stream.Write(data,offset,size);offset+=size;
+    Until(slot);
+    if(mode!=0&&offset==first){stream.WriteByte((byte)(data[offset]^1));stream.Write(data,offset+1,size-1);}
+    else stream.Write(data,offset,size);offset+=size;
    }
   }
  }
@@ -247,6 +255,20 @@ class Perf {
 
    j=new Job{url=j.url,path=p,threads=4,quality="文件",proxy="",mirrors=new[]{j.url.Replace("/test","/mirror")},expected=BitConverter.ToString(Convert.FromBase64String(digest)).Replace("-","")};
    j.FileDownload();if(mirrored==0||!File.Exists(p))throw new Exception("mirror");File.Delete(p);
+   for(mirrorMode=1;mirrorMode<=3;mirrorMode++){
+    mirrored=0;
+    try{
+     j.FileDownload();
+     if(mirrorMode==3)throw new Exception("Unmarked corrupt mirror accepted");
+     using(var file=File.OpenRead(p))if(Hash(file)!=digest)throw new Exception("Mirror fallback mismatch");
+     File.Delete(p);
+    }catch(InvalidOperationException ex){
+     if(mirrorMode!=3||!ex.Message.Contains("镜像")||File.Exists(p))throw;
+    }
+    if(mirrored==0)throw new Exception("Mirror scenario not exercised");
+   }
+   mirrorMode=0;
+   Console.WriteLine("PASS mirror ETag and Last-Modified fallback, unmarked corrupt mirror rejected");
    j.expected=new string('0',64);
    Directory.CreateDirectory(j.Temp);
    File.WriteAllText(Path.Combine(j.Temp,"v2.map.new"),"interrupted");
@@ -277,6 +299,15 @@ class Perf {
   Console.WriteLine("PASS cleared transfer buffers in both modes");
   Application.EnableVisualStyles();
   var type=typeof(Job).Assembly.GetType("App");
+  var diagnostic=Path.Combine(Environment.CurrentDirectory,"test-exit");
+  var record=type.GetMethod("RecordExitFailure",BindingFlags.NonPublic|BindingFlags.Static);
+  var consume=type.GetMethod("ClearExitWarning",BindingFlags.NonPublic|BindingFlags.Static);
+  record.Invoke(null,new object[]{diagnostic,new IOException("private-url")});
+  string entry=File.ReadAllText(Path.Combine(diagnostic,"exit.log"));
+  if(!entry.Contains("IOException")||entry.Contains("private-url")||
+     !(bool)consume.Invoke(null,new object[]{diagnostic})||(bool)consume.Invoke(null,new object[]{diagnostic}))
+   throw new Exception("Exit warning privacy or replay");
+  Console.WriteLine("PASS settings exit diagnostic and one-shot warning");
   if(!File.Exists("preferences.json")&&!File.Exists("preferences.json.bak")){
    File.WriteAllText("preferences.json","{");
    File.WriteAllText("preferences.json.bak","{\"Parallel\":3}");
