@@ -35,7 +35,48 @@ sealed class Setup:Form {
   }
   return null;
  }
- static void Extract(string folder,Action<int,string> step){
+ // Only files created by this attempt are candidates for rollback cleanup.
+ // Never enumerate a failed install or trust a manifest found on disk.
+ sealed class StageFiles {
+  readonly string root;
+  readonly System.Collections.Generic.Dictionary<string,string> created=new System.Collections.Generic.Dictionary<string,string>();
+  public StageFiles(string folder){root=folder;}
+  public void Write(string path,Stream source){
+   Directory.CreateDirectory(Path.GetDirectoryName(path));
+   using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){
+    try{source.CopyTo(output);}
+    finally{
+     // Capture even a partial extraction while we still own the file.
+     try{output.Position=0;created[path]=Hash(output);}
+     catch(IOException ex){Trace.WriteLine(ex.Message);}
+    }
+   }
+  }
+  public void Clean(){
+   if(!Directory.Exists(root))return;
+   foreach(var file in created){
+    try{
+     if(!file.Key.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))continue;
+     string path=root;
+     if(!Plain(Path.GetDirectoryName(root))||!Plain(root))return;
+     bool safe=true;
+     foreach(string part in file.Key.Substring(root.Length+1).Split('\\','/')){
+      path=Path.Combine(path,part);
+      if(!Plain(path)){safe=false;break;}
+     }
+     if(!safe||HashFile(path)!=file.Value)continue;
+     File.Delete(path);
+     for(string dir=Path.GetDirectoryName(path);dir!=root;dir=Path.GetDirectoryName(dir)){
+      if(!Plain(dir)||Directory.EnumerateFileSystemEntries(dir).Any())break;
+      Directory.Delete(dir,false);
+     }
+    }catch(Exception ex){Trace.WriteLine(ex.Message);}
+   }
+   try{if(Plain(root))Directory.Delete(root,false);}
+   catch(Exception ex){Trace.WriteLine(ex.Message);}
+  }
+ }
+ static void Extract(string folder,Action<int,string> step,StageFiles files){
   step(3,"正在校验安装包…");
   using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("FastGo.zip")){
    if(stream==null||Hash(stream)!=Package.Digest)throw new IOException("安装包校验失败，请重新获取完整安装包。");
@@ -46,7 +87,7 @@ sealed class Setup:Form {
     foreach(var entry in zip.Entries){
      string dst=Path.GetFullPath(Path.Combine(folder,entry.FullName));
      if(!dst.StartsWith(folder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new IOException("无效的文件名");
-     Directory.CreateDirectory(Path.GetDirectoryName(dst));entry.ExtractToFile(dst);
+     using(var input=entry.Open())files.Write(dst,input);
      current+=entry.Length;step(10+(int)(65*current/size),"正在安装  "+entry.Name);
     }
    }
@@ -99,19 +140,23 @@ sealed class Setup:Form {
  static string Install(string programs,string desktop,bool migrate,bool browser,bool shortcut,Action<int,string> step,bool associate=false){
   string parent=Path.Combine(programs,VersionDir),dest=Path.Combine(parent,"FastGo");
   string stage=Path.Combine(parent,"stage-"+Guid.NewGuid().ToString("N"));
-  Directory.CreateDirectory(stage);Extract(stage,step);
+  var files=new StageFiles(stage);
+  Directory.CreateDirectory(stage);
+  try{
+  Extract(stage,step,files);
   string source=Directory.Exists(dest)?dest:migrate?FindPrevious(programs):null;
   if(source!=null){
    step(88,"正在保留任务和偏好设置…");
    foreach(string f in new[]{"queue.json","queue.json.bak","queue.json.new","locations.json","locations.json.bak","theme.dark","preferences.json","preferences.json.bak","clipboard.off",@"cache\dht.dat"}){
     if(!File.Exists(Path.Combine(source,f)))continue;
-    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(stage,f)));
-    File.Copy(Path.Combine(source,f),Path.Combine(stage,f));
+    using(var input=File.OpenRead(Path.Combine(source,f)))
+     files.Write(Path.Combine(stage,f),input);
    }
   }
   string manifest=Path.Combine(dest,"native-host.json");
   string json=new JavaScriptSerializer().Serialize(new{name="com.fastbox.desktop",description="FastGo Desktop",path=Path.Combine(dest,"FastGoHost.exe"),type="stdio",allowed_origins=new[]{"chrome-extension://memmfgejnelbjifolhapmjggejbadcfp/"}});
-  File.WriteAllText(Path.Combine(stage,"native-host.json"),json,new UTF8Encoding(false));
+  using(var input=new MemoryStream(Encoding.UTF8.GetBytes(json)))
+   files.Write(Path.Combine(stage,"native-host.json"),input);
   string previous=Path.Combine(parent,"previous-"+Guid.NewGuid().ToString("N"));
   string shortcutPath=shortcut?Path.Combine(desktop,Product+".lnk"):null;
   byte[] oldLink=shortcut&&File.Exists(shortcutPath)?File.ReadAllBytes(shortcutPath):null;
@@ -159,6 +204,10 @@ sealed class Setup:Form {
   }
   step(100,"安装完成");
   return Path.Combine(dest,"FastGo.exe");
+  }catch{
+   files.Clean();
+   throw;
+  }
  }
  static Font Face(int size,bool bold=false){return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
  void Put(Control c,string text,int y,int height){c.Text=text;c.SetBounds(308,y,384,height);Controls.Add(c);}
