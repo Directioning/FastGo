@@ -906,8 +906,14 @@ public partial class Job {
                     }
                     if(window.Count==0||!Has(available,f.Length)&&!Has(available,next))return null;
                     var first=window.Values.First();
-                    if(first.data==null&&first.owners==1&&Has(available,first.start)&&CanClaim(src,first.start)&&(DateTime.UtcNow-first.since).TotalSeconds>=0.8&&job.kbLimit==0&&GlobalKB==0){
-                        first.owners++;return first;
+                    if(first.data==null && first.owners==1 && job.kbLimit==0 && GlobalKB==0 &&
+                       Has(available,first.start) && CanClaim(src,first.start)){
+                        // A fast peer can rescue an untouched head at EOF or a full window.
+                        bool blocked=Turbo && src.useful>=Block && !src.slow && first.credited==0 &&
+                            (next>=length || window.Count>=36) && window.Values.Any(p=>p.data!=null);
+                        if((DateTime.UtcNow-first.since).TotalMilliseconds>=(blocked?220:800)){
+                            first.owners++;return first;
+                        }
                     }
                     // 无进展兜底：窗口头已有数据但无人 draining（例如
                     // 上一个 drainer 写盘抛错退出、其余来源都在 Claim
@@ -925,8 +931,10 @@ public partial class Job {
                 return null;
             }
         }
+        readonly Stack<byte[]> singles=new Stack<byte[]>();
         readonly Stack<byte[]> freePieces=new Stack<byte[]>();
         void Recycle(byte[] data){
+            if(data.Length==Block&&singles.Count<(Turbo?8:2))singles.Push(data);
             if(data.Length==3*Block&&freePieces.Count<(Turbo?40:8))freePieces.Push(data);
         }
         byte[] Fetch(TcpClient c,Piece piece,ref byte[] packetBuffer,Source src){
@@ -940,7 +948,7 @@ public partial class Job {
                 w.Write(key);foreach(long off in offsets){if(wide)w.Write(off);else w.Write((uint)off);}
             });
             int size=(int)(piece.end-piece.start);
-            byte[] data;lock(sync)data=size==3*Block&&freePieces.Count>0?freePieces.Pop():new byte[size];
+            byte[] data;lock(sync)data=size==Block&&singles.Count>0?singles.Pop():size==3*Block&&freePieces.Count>0?freePieces.Pop():new byte[size];
             int received=0;
             var until=DateTime.UtcNow.AddSeconds(35);
             while(received<data.Length){

@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 if(!(Test-Path FastGo.exe)){throw 'Run build.cmd first'}
-$cases='KadCheck','LegacyCheck','ExchangeCheck','MuleCheck','LargeCheck','ResumeCheck'
+$cases='KadCheck','LegacyCheck','ExchangeCheck','MuleCheck','LargeCheck','ResumeCheck','HeadCheck','HeadGuardCheck'
 if($Long){$cases+='RefreshCheck'}
 foreach($n in $cases){
  & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /r:FastGo.exe "$n.cs"

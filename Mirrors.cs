@@ -73,7 +73,8 @@ public partial class Job {
    sha.TransformFinalBlock(buf,0,0);
    if(!string.Equals(BitConverter.ToString(sha.Hash).Replace("-",""),expected,StringComparison.OrdinalIgnoreCase)){
     string map=Path.Combine(Temp,"v2.map");File.Delete(map+".new");File.Delete(map);
-    throw new InvalidOperationException("SHA-256 校验失败，未发布文件。请检查来源及校验值后重试。");
+    throw new InvalidOperationException("SHA-256 校验失败，未发布文件。"+
+      (mirrors!=null&&mirrors.Length>0?"镜像内容可能与原文件不一致。":"")+"请检查来源及校验值后重试。");
    }
   }
  }

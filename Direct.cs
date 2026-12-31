@@ -207,6 +207,14 @@ public partial class Job {
   [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
   static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle handle);
   bool saving;
+  bool MirrorMismatch(HttpWebResponse response){
+   if(string.IsNullOrEmpty(validator))return false;
+   // Compare only the same kind of validator. SHA-256 remains mandatory.
+   bool etag=validator.StartsWith("\"",StringComparison.Ordinal);
+   string value=response.Headers[etag?"ETag":"Last-Modified"];
+   return !string.IsNullOrEmpty(value) && (!etag||!value.StartsWith("W/",StringComparison.OrdinalIgnoreCase)) &&
+          !string.Equals(value,validator,StringComparison.Ordinal);
+  }
   void Snapshot(){
    if(awaitingFirstWrite)return;
    long[] remaining;Microsoft.Win32.SafeHandles.SafeFileHandle handle;
@@ -303,7 +311,8 @@ public partial class Job {
         int index=worker%(j.mirrors.Length+1);if(index>0)src=j.mirrors[index-1];
        }
        using(var lease=new RequestLease(j))using(var r=j.Open(lease,a,b,src)){
-        if(src!=null&&((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+a+"-"+b+"/"+j.total))throw new IOException("镜像未提供同一文件范围");
+        if(src!=null&&((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+a+"-"+b+"/"+j.total))continue;
+        if(src!=null&&MirrorMismatch(r))continue; // Next attempt uses the original URL.
         if((int)r.StatusCode!=206||r.Headers["Content-Range"]!="bytes "+a+"-"+b+"/"+j.total||(src==null&&j.Tag(r)!=validator))
          throw new InvalidOperationException("服务器返回范围或文件版本变化，请重试");
         using(var input=r.GetResponseStream()){
