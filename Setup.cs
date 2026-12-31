@@ -13,9 +13,9 @@ using System.Drawing.Drawing2D;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 [assembly:AssemblyProduct("FastGo 飞速下载器")]
-[assembly:AssemblyTitle("FastGo 2.4.0 安装程序")]
-[assembly:AssemblyVersion("2.4.0.0")]
-[assembly:AssemblyFileVersion("2.4.0.0")]
+[assembly:AssemblyTitle("FastGo 2.4.1 安装程序")]
+[assembly:AssemblyVersion("2.4.1.0")]
+[assembly:AssemblyFileVersion("2.4.1.0")]
 sealed class Setup:Form {
  const string VersionDir="FastGo-2.0"; // Keep the existing per-user installation path.
  static readonly string Product="FastGo "+typeof(Setup).Assembly.GetName().Version.ToString(2);
@@ -215,11 +215,11 @@ sealed class Setup:Form {
   programs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs");
   desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
   target=Path.Combine(programs,VersionDir,"FastGo");
-  Text="安装 FastGo 2.4.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="安装 FastGo 2.4.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("FastGo.ico"))mark=new Icon(stream,128,128);
   Font=Face(14);ForeColor=Navy;BackColor=Color.White;DoubleBuffered=true;
   AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(730,460);StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
-  Put(title,"安装 FastGo 2.4.0",36,48);title.Font=Face(26,true);
+  Put(title,"安装 FastGo 2.4.1",36,48);title.Font=Face(26,true);
   Put(descr,"默认低占用，随时切换全速。",91,42);descr.ForeColor=Gray;
   Put(shortcut,"创建桌面快捷方式",152,31);shortcut.Checked=true;
   Put(migrate,"复制旧版任务与设置（含定时任务）",194,31);
@@ -240,7 +240,7 @@ sealed class Setup:Form {
   g.DrawIcon(mark,new Rectangle(37,54,90,90));
   using(var titleFont=new Font("Segoe UI",38,FontStyle.Bold,GraphicsUnit.Pixel))g.DrawString("FastGo",titleFont,Brushes.White,32,151);
   using(var body=Face(16,true))g.DrawString("飞速下载器",body,Brushes.White,37,212);
-  using(var small=Face(12))g.DrawString("WINDOWS   /   x64     •     2.4.0",small,Brushes.White,36,413);
+  using(var small=Face(12))g.DrawString("WINDOWS   /   x64     •     2.4.1",small,Brushes.White,36,413);
  }
  async void RunInstall(){
   if(done){try{Process.Start(new ProcessStartInfo(Path.Combine(target,"FastGo.exe")){WorkingDirectory=target});Close();}catch(Exception ex){MessageBox.Show(this,ex.Message);}return;}
