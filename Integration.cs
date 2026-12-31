@@ -402,7 +402,32 @@ class Perf {
    }
   }
  }
+ static void CheckTlsStartup(){
+  typeof(Job).Assembly.EntryPoint.DeclaringType.GetMethod("ConfigureNetwork",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,null);
+  if(ServicePointManager.SecurityProtocol!=SecurityProtocolType.SystemDefault)throw new Exception("Expected OS TLS defaults");
+  // Without the Framework compatibility switches, HTTPS fails before sending a ClientHello.
+  var peer=new TcpListener(IPAddress.Loopback,0);
+  peer.Start();
+  try{
+   int endpoint=((IPEndPoint)peer.LocalEndpoint).Port;
+   var request=(HttpWebRequest)WebRequest.Create("https://127.0.0.1:"+endpoint+"/");
+   request.Proxy=null;request.Timeout=5000;
+   var pending=peer.AcceptTcpClientAsync();
+   var response=request.GetResponseAsync();
+   try{
+    if(!pending.Wait(5000))throw new Exception("TLS connection not opened");
+    using(var client=pending.Result){
+     client.ReceiveTimeout=5000;
+     if(client.GetStream().ReadByte()!=22)throw new Exception("No TLS handshake");
+    }
+   }finally{request.Abort();}
+   try{using(response.GetAwaiter().GetResult())throw new Exception("Unexpected HTTPS success");}
+   catch(WebException){}
+   Console.WriteLine("PASS OS TLS defaults and handshake startup");
+  }finally{peer.Stop();}
+ }
  [STAThread]static int Main(string[] args){
+  if(args[0]=="network")CheckTlsStartup();
   if(args[0]=="pause"){
    ServicePointManager.DefaultConnectionLimit=64;
    try{foreach(string mode in new[]{"headers","body","ftp"})PauseBlocked(mode);return 0;}

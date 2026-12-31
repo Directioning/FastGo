@@ -389,9 +389,18 @@ partial class App:Form {
  links.Lines=rejected.ToArray();Save();
  if(errors.Count>0)throw new Exception("未添加 "+errors.Count+" 行，已保留在输入框中。"+Environment.NewLine+string.Join(Environment.NewLine,errors.Take(6)));}
  void Components(){Process.Start(new ProcessStartInfo("cmd.exe","/d /c setup.cmd"){WorkingDirectory=Application.StartupPath,UseShellExecute=false});}
+ static void ConfigureNetwork(){
+  // Framework csc omits TargetFrameworkAttribute. Opt into OS TLS defaults
+  // before System.Net caches the legacy compatibility switches.
+  AppContext.SetSwitch("Switch.System.Net.DontEnableSystemDefaultTlsVersions",false);
+  AppContext.SetSwitch("Switch.System.Net.DontEnableSchUseStrongCrypto",false);
+  ServicePointManager.DefaultConnectionLimit=256;
+  ServicePointManager.SecurityProtocol=SecurityProtocolType.SystemDefault;
+ }
  static System.Threading.EventWaitHandle showSignal;
  [STAThread]static void Main(string[] args){
- Environment.CurrentDirectory=Application.StartupPath;ServicePointManager.DefaultConnectionLimit=256;ServicePointManager.SecurityProtocol=(SecurityProtocolType)0;
+ Environment.CurrentDirectory=Application.StartupPath;
+ ConfigureNetwork();
  using(var m=new System.Threading.Mutex(false,"FastBox_q_v13"))
  using(showSignal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"FastGo_Show_2")){
   bool acquired=false;
