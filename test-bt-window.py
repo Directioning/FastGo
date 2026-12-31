@@ -95,7 +95,8 @@ class FakeTi:
 class FakeParams:
     def __init__(self, ti): self.ti = ti; self.have_pieces = None
 with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+    # Match the engine's resolved output root even when TEMP uses a short name or junction.
+    root = Path(tmp).resolve()
     target = root / "data.bin"
     target.write_bytes(data)
     st = target.stat()
