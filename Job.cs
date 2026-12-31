@@ -165,7 +165,7 @@ public partial class Job {
  public string Temp {get{return path+"."+id+".parts";}}
  HttpWebResponse Open(RequestLease lease,long a,long b,string source=null){
  var q=(HttpWebRequest)WebRequest.Create(source??url);
- q.UserAgent="FastGo/2.3.27"; q.Timeout=15000;q.ReadWriteTimeout=20000;
+ q.UserAgent="FastGo/2.4.0"; q.Timeout=15000;q.ReadWriteTimeout=20000;
  if(!string.IsNullOrEmpty(proxy))q.Proxy=new WebProxy(proxy);
  if(a>=0)q.AddRange(a,b);
  lease.Track(q);

@@ -29,3 +29,11 @@ test-links.ps1 生成随机测试协议名，只使用当前用户临时注册�
 在 lab/server/runtime 中准备 Windows x64 嵌入式 Python、匹配的 libtorrent、paramiko、cryptography 及其依赖，确保隔离模式能导入这些模块。runtime.zip 必须为新建文件。在 lab/server 运行 ./Build.ps1。请勿打包开发机证书、密钥、虚拟环境或配置。服务生成合成数据，只应在自有机器上使用。默认不自动停止，按包内说明限制客户端并在使用后撤销规则。
 
 本机已安装 FastGo 且回环测试端口空闲时，从 lab/server 执行 python telemetry.py。该测试启动四个本机节点，检查其他回环地址被拒绝、四个端口累计发送至少 64 MiB、采样时间单调递增。公网复测与安装包摘要见[验证记录](validation-2.3.0.md)。
+
+## 浏览器接管和设置保存回归
+
+在已登录的 Windows 桌面会话中，安装 Node.js 22 或更新版本、Playwright、Chrome 和 Edge。确保 Node 能加载 playwright 模块。在仓库根目录运行：
+
+    pwsh -NoProfile -File tests/windows-smoke.ps1
+
+脚本会编译隔离副本，使用独立的浏览器配置和临时的当前用户 Native Messaging 注册项。它验证设置保存失败后的真实弹窗，以及两个浏览器接管和失败回退后的文件 SHA-256。Chrome 通过 Playwright 调试管道加载测试扩展。测试窗口可能短暂出现，请勿操作。该测试不覆盖日常浏览器配置和已安装的 Host 注册。

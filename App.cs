@@ -10,9 +10,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-[assembly:System.Reflection.AssemblyVersion("2.3.27.0")]
+[assembly:System.Reflection.AssemblyVersion("2.4.0.0")]
 [assembly:System.Reflection.AssemblyProduct("FastGo 飞速下载器")]
-[assembly:System.Reflection.AssemblyTitle("FastGo 2.3.27")]
+[assembly:System.Reflection.AssemblyTitle("FastGo 2.4.0")]
 partial class App:Form {
  List<Job> jobs=new List<Job>();
  ListView list=new Grid{View=View.Details,FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,BorderStyle=BorderStyle.None};
@@ -95,7 +95,7 @@ partial class App:Form {
  using(var brush=new SolidBrush(Navy))g.FillRectangle(brush,0,0,W,82);
  g.DrawIcon(mark??Icon,new Rectangle(33,16,50,50));
  using(var title=new Font("Segoe UI",27,FontStyle.Bold,GraphicsUnit.Pixel))Txt(g,"FastGo",title,Color.White,new Rectangle(91,6,131,42));
- Txt(g,Tr("飞速下载器   /   2.3.27"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
+ Txt(g,Tr("飞速下载器   /   2.4.0"),small,Color.FromArgb(166,192,234),new Rectangle(92,43,175,25));
  Round(g,PanelColor,24,100,W-48,176,16);Round(g,PanelColor,24,292,W-48,H-342,16);
  Round(g,Blue,44,117,4,17,2);Txt(g,Tr("新建下载"),strong,Ink,new Rectangle(56,110,90,30));
  Txt(g,Tr("批量分隔：换行、空格、逗号或分号"),small,Muted,new Rectangle(149,110,270,30));
@@ -108,7 +108,7 @@ partial class App:Form {
  }
  IEnumerable<Job> Selected(){return list.SelectedIndices.Cast<int>().Where(i=>i>=0&&i<view.Count).Select(i=>view[i]).ToArray();}
  App(){
- Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.3.27  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
+ Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text="FastGo 2.4.0  ·  飞速下载器";Font=Fn(14);DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(243,246,251);ForeColor=Ink;ClientSize=new Size(1080,700);MinimumSize=new Size(1050,650);StartPosition=FormStartPosition.CenterScreen;
  string iconPath=Path.Combine(Application.StartupPath,"FastGo.ico");if(File.Exists(iconPath))mark=new Icon(iconPath,48,48);
  string map=Path.Combine(Application.StartupPath,"locations.json");known=ReadLocations(map);
  InitShell();
