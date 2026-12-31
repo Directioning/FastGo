@@ -390,12 +390,21 @@ partial class App:Form {
  if(errors.Count>0)throw new Exception("未添加 "+errors.Count+" 行，已保留在输入框中。"+Environment.NewLine+string.Join(Environment.NewLine,errors.Take(6)));}
  void Components(){Process.Start(new ProcessStartInfo("cmd.exe","/d /c setup.cmd"){WorkingDirectory=Application.StartupPath,UseShellExecute=false});}
  static void ConfigureNetwork(){
-  // Framework csc omits TargetFrameworkAttribute. Opt into OS TLS defaults
-  // before System.Net caches the legacy compatibility switches.
-  AppContext.SetSwitch("Switch.System.Net.DontEnableSystemDefaultTlsVersions",false);
-  AppContext.SetSwitch("Switch.System.Net.DontEnableSchUseStrongCrypto",false);
   ServicePointManager.DefaultConnectionLimit=256;
-  ServicePointManager.SecurityProtocol=SecurityProtocolType.SystemDefault;
+  ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+  // Legacy Framework builds can reject SystemDefault at handshake time.
+  // Schannel supports TLS 1.3 starting with Server 2022 and Windows 11.
+  SecurityProtocolType tls13;
+  if(!Enum.TryParse("Tls13",out tls13))return;
+  try{
+   int build;
+   var value=Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber",null);
+   if(int.TryParse(value as string,out build)&&build>=20348)
+    ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|tls13;
+  }catch(Exception ex){
+   if(!(ex is IOException||ex is UnauthorizedAccessException||ex is System.Security.SecurityException||ex is NotSupportedException||ex is ArgumentException))throw;
+   Trace.WriteLine(ex.Message);
+  }
  }
  static System.Threading.EventWaitHandle showSignal;
  [STAThread]static void Main(string[] args){

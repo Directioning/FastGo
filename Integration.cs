@@ -404,30 +404,70 @@ class Perf {
  }
  static void CheckTlsStartup(){
   typeof(Job).Assembly.EntryPoint.DeclaringType.GetMethod("ConfigureNetwork",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,null);
-  if(ServicePointManager.SecurityProtocol!=SecurityProtocolType.SystemDefault)throw new Exception("Expected OS TLS defaults");
-  // Without the Framework compatibility switches, HTTPS fails before sending a ClientHello.
-  var peer=new TcpListener(IPAddress.Loopback,0);
-  peer.Start();
-  try{
-   int endpoint=((IPEndPoint)peer.LocalEndpoint).Port;
-   var request=(HttpWebRequest)WebRequest.Create("https://127.0.0.1:"+endpoint+"/");
-   request.Proxy=null;request.Timeout=5000;
-   var pending=peer.AcceptTcpClientAsync();
-   var response=request.GetResponseAsync();
-   try{
-    if(!pending.Wait(5000))throw new Exception("TLS connection not opened");
-    using(var client=pending.Result){
-     client.ReceiveTimeout=5000;
-     if(client.GetStream().ReadByte()!=22)throw new Exception("No TLS handshake");
-    }
-   }finally{request.Abort();}
-   try{using(response.GetAwaiter().GetResult())throw new Exception("Unexpected HTTPS success");}
-   catch(WebException){}
-   Console.WriteLine("PASS OS TLS defaults and handshake startup");
-  }finally{peer.Stop();}
+  var protocols=ServicePointManager.SecurityProtocol;
+  if((protocols&SecurityProtocolType.Tls12)==0||ServicePointManager.ServerCertificateValidationCallback!=null)
+   throw new Exception("Expected TLS 1.2 and standard certificate validation");
+  // Use a throwaway, untrusted localhost certificate. Never add it to a trust store.
+  using(var key=RSA.Create()){
+   key.KeySize=2048;
+   var request=new System.Security.Cryptography.X509Certificates.CertificateRequest(
+    "CN=localhost",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+   using(var generated=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5),DateTimeOffset.UtcNow.AddHours(1)))
+   // Schannel needs an imported private key for server credentials on Framework.
+   using(var cert=new System.Security.Cryptography.X509Certificates.X509Certificate2(
+    generated.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx))){
+    var peer=new TcpListener(IPAddress.Loopback,0);
+    peer.Start();
+    try{
+     int endpoint=((IPEndPoint)peer.LocalEndpoint).Port;
+     var server=System.Threading.Tasks.Task.Run(()=>{
+      using(var client=peer.AcceptTcpClient())
+      using(var stream=new System.Net.Security.SslStream(client.GetStream())){
+       client.ReceiveTimeout=client.SendTimeout=5000;
+       try{
+        stream.AuthenticateAsServer(cert,false,System.Security.Authentication.SslProtocols.Tls12,false);
+        // A client that trusts this certificate could now send HTTP data.
+        if(stream.ReadByte()>=0)throw new Exception("Untrusted HTTPS request sent");
+       }catch(System.Security.Authentication.AuthenticationException){}catch(IOException){}finally{peer.Stop();}
+      }
+     });
+     var j=new Job{quality="文件",threads=1,proxy="",url="https://127.0.0.1:"+endpoint+"/invalid.bin",path=Path.GetFullPath("invalid-cert.bin")};
+     try{j.FileDownload();throw new Exception("Accepted untrusted certificate");}
+     catch(WebException e){
+      if(e.Status!=WebExceptionStatus.TrustFailure)throw;
+      if(!server.Wait(6000)||j.bytes!=0||File.Exists(j.path)||Directory.GetFiles(j.Temp).Length!=0)
+       throw new Exception("Unexpected data after certificate rejection");
+      Console.WriteLine("PASS "+protocols+" rejected invalid certificate: "+e.Status);
+     }
+    }finally{peer.Stop();}
+   }
+  }
+ }
+ static void PublicHttps(){
+  const string direct="https://raw.githubusercontent.com/Directioning/FastGo/refs/tags/v2.4.0/FastGo.ico";
+  const string redirect="https://github.com/Directioning/FastGo/raw/refs/tags/v2.4.0/FastGo.ico";
+  var check=(HttpWebRequest)WebRequest.Create(redirect);
+  check.AllowAutoRedirect=false;check.Timeout=15000;
+  using(var reply=(HttpWebResponse)check.GetResponse()){
+   if((int)reply.StatusCode/100!=3||reply.Headers["Location"]!=direct)throw new Exception("Expected HTTPS redirect");
+  }
+  foreach(string url in new[]{direct,redirect}){
+   string name=url==direct?"direct.ico":"redirect.ico";
+   var j=new Job{quality="文件",threads=4,proxy="",url=url,path=Path.GetFullPath(name)};
+   j.Run();
+   if(j.state!="完成"||new FileInfo(j.path).Length!=138438)throw new Exception(name+" "+j.detail);
+   using(var sha=SHA256.Create()){
+    var digest=BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(j.path))).Replace("-","");
+    if(digest!="521D527153646F8D052CFEBF23C4FCE7AC146A6D587754F50014C8B17D3D75ED")throw new Exception("Bad HTTPS content");
+    Console.WriteLine("PASS "+name+" 138438 bytes SHA256 "+digest);
+   }
+  }
  }
  [STAThread]static int Main(string[] args){
-  if(args[0]=="network")CheckTlsStartup();
+  if(args[0]=="network"||args[0]=="https"){
+   try{CheckTlsStartup();if(args[0]=="https"){PublicHttps();return 0;}}
+   catch(Exception e){Console.WriteLine(e.GetBaseException().Message);return 1;}
+  }
   if(args[0]=="pause"){
    ServicePointManager.DefaultConnectionLimit=64;
    try{foreach(string mode in new[]{"headers","body","ftp"})PauseBlocked(mode);return 0;}
